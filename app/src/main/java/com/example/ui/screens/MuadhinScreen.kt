@@ -1,0 +1,1287 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.UserPrefsState
+import com.example.data.model.AdhanFormat
+import com.example.data.model.AppLanguage
+import com.example.data.model.AsrMadhab
+import com.example.data.model.BookmarkType
+import com.example.data.model.CalculationMethod
+import com.example.data.model.CityInfo
+import com.example.data.model.MuadhinVoice
+import com.example.data.model.PrayerTimeEntry
+import com.example.data.model.PrayerTimesResult
+import com.example.data.model.PrayerType
+import com.example.data.seed.CitiesData
+import com.example.data.seed.QuranMetadata
+import com.example.ui.AppTab
+import com.example.ui.MainViewModel
+import com.example.ui.UiStrings
+import com.example.ui.components.SectionHeaderPill
+import com.example.ui.theme.AmiriFontFamily
+import com.example.util.PrayerTimeCalculator
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MuadhinScreen(
+    viewModel: MainViewModel,
+    strings: UiStrings,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val nowMillis by viewModel.nowMillis.collectAsStateWithLifecycle()
+    val prayerResult by viewModel.prayerResult.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val isAudioPlaying by viewModel.audioHelper.isPlaying.collectAsStateWithLifecycle()
+    val gpsLoading by viewModel.gpsLoading.collectAsStateWithLifecycle()
+    val gpsMessage by viewModel.gpsMessage.collectAsStateWithLifecycle()
+
+    // Collapsed by default per user requirement
+    var settingsExpanded by rememberSaveable { mutableStateOf(false) }
+    var showCitySheet by rememberSaveable { mutableStateOf(false) }
+    var citySearchQuery by rememberSaveable { mutableStateOf("") }
+
+    val isArabic = prefs.language == AppLanguage.AR
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) viewModel.detectGpsLocation()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.setNotificationsEnabled(granted)
+    }
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Date + City + Action Row (Nearest Mosque, GPS, Light/Dark)
+            item {
+                LocationAndDateBar(
+                    prefs = prefs,
+                    nowMillis = nowMillis,
+                    strings = strings,
+                    gpsLoading = gpsLoading,
+                    gpsMessage = gpsMessage,
+                    onCityClick = { showCitySheet = true },
+                    onGpsClick = {
+                        val fine = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val coarse = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (fine || coarse) viewModel.detectGpsLocation()
+                        else locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                                Manifest.permission.ACCESS_FINE_LOCATION
+                            )
+                        )
+                    },
+                    onNearestMosqueClick = {
+                        val lat = prefs.selectedCity.latitude
+                        val lon = prefs.selectedCity.longitude
+                        val uri = Uri.parse("geo:$lat,$lon?q=mosque")
+                        val mapIntent = Intent(Intent.ACTION_VIEW, uri)
+                        if (mapIntent.resolveActivity(context.packageManager) != null) {
+                            context.startActivity(mapIntent)
+                        } else {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/mosque/@$lat,$lon,14z"))
+                            )
+                        }
+                    },
+                    onToggleTheme = { viewModel.toggleDarkTheme() }
+                )
+            }
+
+            // 2. Prayer Times Card (Countdown header, 3x2 Grid, Gear Settings Bar, Astro Footer)
+            item {
+                PrayerHeroCard(
+                    prefs = prefs,
+                    prayerResult = prayerResult,
+                    nowMillis = nowMillis,
+                    strings = strings,
+                    settingsExpanded = settingsExpanded,
+                    isAudioPlaying = isAudioPlaying,
+                    citySearchQuery = citySearchQuery,
+                    onCitySearchChange = { citySearchQuery = it },
+                    onToggleSettings = { settingsExpanded = !settingsExpanded },
+                    onTogglePreAlertPrayer = { viewModel.togglePreAlertForPrayer(it) },
+                    onToggleAdhanPrayer = { viewModel.toggleAdhanForPrayer(it) },
+                    onSelectPreMinutes = { viewModel.setPrePrayerMinutes(it) },
+                    onSetAllPreAlerts = { viewModel.setAllPreAlerts(it) },
+                    onTestPreAlert = { viewModel.audioHelper.playPrePrayerChime(prayerResult.nextPrayer.nameAr) },
+                    onSelectVoice = { viewModel.setMuadhinVoice(it) },
+                    onSelectFormat = { viewModel.setAdhanFormat(it) },
+                    onSetAllAdhan = { viewModel.setAllAdhan(it) },
+                    onTestAdhan = {
+                        viewModel.audioHelper.playAdhan(
+                            prefs.muadhinVoice,
+                            prefs.adhanFormat,
+                            prayerResult.nextPrayer.nameAr
+                        )
+                    },
+                    onStopAudio = { viewModel.audioHelper.stopAll() },
+                    onToggleNotifications = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.setNotificationsEnabled(true)
+                            }
+                        } else {
+                            viewModel.setNotificationsEnabled(enabled)
+                        }
+                    },
+                    onSelectCity = { viewModel.selectCity(it) },
+                    onSelectMethod = { viewModel.setCalculationMethod(it) },
+                    onSelectMadhab = { viewModel.setAsrMadhab(it) }
+                )
+            }
+
+            // 3. Last Reading Position Card (matching screenshot)
+            item {
+                val surahMeta = QuranMetadata.surahByNumber(prefs.lastReadSurah)
+                val juzMeta = QuranMetadata.juzForPage(prefs.lastReadPage)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = strings.lastReadTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (isArabic) {
+                                "سُورَةُ ${surahMeta.nameAr} • ${strings.ayahLabel} ${prefs.lastReadAyah}"
+                            } else {
+                                "${surahMeta.nameEn} • ${strings.ayahLabel} ${prefs.lastReadAyah}"
+                            },
+                            fontFamily = AmiriFontFamily,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isArabic) {
+                                "${juzMeta.nameAr} • المحفوظات: ${bookmarks.size}"
+                            } else {
+                                "${juzMeta.nameEn} • Bookmarks: ${bookmarks.size}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.setMushafStudyMode(false)
+                                    viewModel.openPageInMushaf(prefs.lastReadPage)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("continue_reading_button")
+                            ) {
+                                Text(strings.openInMushaf, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.selectTab(AppTab.QIBLA_ADHKAR) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text(strings.adhkarAndQibla)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Khatma Tracker (30 Juz)
+            item {
+                KhatmaTrackerCard(
+                    completedJuz = prefs.completedJuz,
+                    isArabic = isArabic,
+                    strings = strings,
+                    onToggleJuz = { viewModel.toggleKhatmaJuz(it) }
+                )
+            }
+
+            // 5. Saved Bookmarks
+            item {
+                BookmarksSectionCard(
+                    bookmarks = bookmarks,
+                    isArabic = isArabic,
+                    strings = strings,
+                    onOpenBookmark = {
+                        viewModel.setMushafStudyMode(false)
+                        viewModel.openPageInMushaf(it.pageNumber)
+                    },
+                    onDeleteBookmark = { viewModel.deleteBookmark(it.id) }
+                )
+            }
+        }
+    }
+
+    if (showCitySheet) {
+        var sheetSearch by rememberSaveable { mutableStateOf("") }
+        ModalBottomSheet(onDismissRequest = { showCitySheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = strings.changeCity,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                OutlinedTextField(
+                    value = sheetSearch,
+                    onValueChange = { sheetSearch = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("city_search_sheet_input"),
+                    placeholder = { Text(strings.searchCityHint) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true
+                )
+                val filtered = remember(sheetSearch) {
+                    val q = sheetSearch.trim().lowercase()
+                    if (q.isEmpty()) CitiesData.cities
+                    else CitiesData.cities.filter {
+                        it.nameAr.contains(q) || it.nameEn.lowercase().contains(q) ||
+                            it.countryAr.contains(q) || it.countryEn.lowercase().contains(q)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filtered, key = { it.id }) { city ->
+                        val selected = city.id == prefs.selectedCity.id
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    viewModel.selectCity(city)
+                                    showCitySheet = false
+                                },
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = if (isArabic) city.nameAr else city.nameEn,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (isArabic) city.countryAr else city.countryEn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LocationAndDateBar(
+    prefs: UserPrefsState,
+    nowMillis: Long,
+    strings: UiStrings,
+    gpsLoading: Boolean,
+    gpsMessage: String?,
+    onCityClick: () -> Unit,
+    onGpsClick: () -> Unit,
+    onNearestMosqueClick: () -> Unit,
+    onToggleTheme: () -> Unit
+) {
+    val isArabic = prefs.language == AppLanguage.AR
+    val hijri = remember(nowMillis / 60_000L, prefs.language, prefs.selectedCity.id) {
+        PrayerTimeCalculator.formatHijriDate(prefs.language, nowMillis, prefs.selectedCity)
+    }
+    val gregorian = remember(nowMillis / 60_000L, prefs.language, prefs.selectedCity.id) {
+        PrayerTimeCalculator.formatGregorianDate(prefs.language, nowMillis, prefs.selectedCity)
+    }
+    val cityLocalTime = remember(nowMillis / 60_000L, prefs.language, prefs.selectedCity.id) {
+        PrayerTimeCalculator.formatCurrentCityTime(prefs.selectedCity, prefs.language, nowMillis)
+    }
+    val cityDisplay = if (isArabic) {
+        "${prefs.selectedCity.nameAr} — ${prefs.selectedCity.countryAr}"
+    } else {
+        "${prefs.selectedCity.nameEn} — ${prefs.selectedCity.countryEn}"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Date & City line with (تغيير) link
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "$hijri  •  $gregorian  •  $cityLocalTime  •  $cityDisplay",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(
+                        SpanStyle(
+                            color = MaterialTheme.colorScheme.secondary,
+                            textDecoration = TextDecoration.Underline,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    ) {
+                        append("(${strings.changeCity})")
+                    }
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .clickable(onClick = onCityClick)
+                    .testTag("city_chip_button")
+            )
+        }
+
+        // Action Pills Row: Nearest Mosque (Green), GPS Auto-locate, Day/Night Mode
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onNearestMosqueClick,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("nearest_mosque_button")
+            ) {
+                Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                Spacer(Modifier.width(6.dp))
+                Text(strings.nearestMosque, color = Color.White, fontWeight = FontWeight.Bold)
+            }
+
+            OutlinedButton(
+                onClick = onGpsClick,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.testTag("gps_locate_button")
+            ) {
+                if (gpsLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(strings.autoLocateGps)
+            }
+
+            OutlinedButton(
+                onClick = onToggleTheme,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.testTag("theme_toggle_button")
+            ) {
+                Icon(
+                    imageVector = if (prefs.isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (prefs.isDarkTheme) strings.dayModeLabel else strings.nightModeLabel)
+            }
+        }
+
+        if (!gpsMessage.isNullOrBlank()) {
+            Text(
+                text = gpsMessage,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PrayerHeroCard(
+    prefs: UserPrefsState,
+    prayerResult: PrayerTimesResult,
+    nowMillis: Long,
+    strings: UiStrings,
+    settingsExpanded: Boolean,
+    isAudioPlaying: Boolean,
+    citySearchQuery: String,
+    onCitySearchChange: (String) -> Unit,
+    onToggleSettings: () -> Unit,
+    onTogglePreAlertPrayer: (PrayerType) -> Unit,
+    onToggleAdhanPrayer: (PrayerType) -> Unit,
+    onSelectPreMinutes: (Int) -> Unit,
+    onSetAllPreAlerts: (Boolean) -> Unit,
+    onTestPreAlert: () -> Unit,
+    onSelectVoice: (MuadhinVoice) -> Unit,
+    onSelectFormat: (AdhanFormat) -> Unit,
+    onSetAllAdhan: (Boolean) -> Unit,
+    onTestAdhan: () -> Unit,
+    onStopAudio: () -> Unit,
+    onToggleNotifications: (Boolean) -> Unit,
+    onSelectCity: (CityInfo) -> Unit,
+    onSelectMethod: (CalculationMethod) -> Unit,
+    onSelectMadhab: (AsrMadhab) -> Unit
+) {
+    val isArabic = prefs.language == AppLanguage.AR
+    val remainingMillis = (prayerResult.nextPrayerEpochMillis - nowMillis).coerceAtLeast(0L)
+    val countdownText = PrayerTimeCalculator.formatCountdown(remainingMillis)
+    val nextPrayerLabel = if (isArabic) prayerResult.nextPrayer.nameAr else prayerResult.nextPrayer.nameEn
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Top Countdown Header Row (matching screenshot 1)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "${strings.remainingForPrayerPrefix} $nextPrayerLabel:",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    text = countdownText,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = 24.sp,
+                        fontFeatureSettings = "tnum",
+                        letterSpacing = 1.sp
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+            // 6-Slot Prayer Grid (3 columns x 2 rows matching screenshot 1)
+            val rows = prayerResult.entries.chunked(3)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rows.forEach { triple ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        triple.forEach { entry ->
+                            PrayerSlotTile(
+                                entry = entry,
+                                isNext = entry.type == prayerResult.nextPrayer,
+                                isArabic = isArabic,
+                                language = prefs.language,
+                                preAlertEnabled = prefs.preAlertEnabledPrayers.contains(entry.type) && prefs.prePrayerMinutes > 0,
+                                adhanEnabled = prefs.adhanEnabledPrayers.contains(entry.type),
+                                onTogglePreAlert = { onTogglePreAlertPrayer(entry.type) },
+                                onToggleAdhan = { onToggleAdhanPrayer(entry.type) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+            // Collapsible Settings Bar with Gear icon (collapsed by default)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = strings.settingsSummaryTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleSettings)
+                        .testTag("toggle_prayer_settings_button"),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (settingsExpanded) strings.collapseSettings else strings.editSettings,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Icon(
+                            imageVector = if (settingsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            // Expanded 3 Sub-cards
+            AnimatedVisibility(visible = settingsExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Sub-card 1: Before Prayer Time
+                    SettingsSubCard(title = strings.beforePrayerTitle) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0, 5, 10, 15, 20, 30).forEach { mins ->
+                                FilterChip(
+                                    selected = prefs.prePrayerMinutes == mins,
+                                    onClick = { onSelectPreMinutes(mins) },
+                                    label = {
+                                        Text(
+                                            if (mins == 0) strings.preAlertOff else "$mins ${strings.minutesShort}"
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { onSetAllPreAlerts(true) }) { Text(strings.enableAll) }
+                            TextButton(onClick = { onSetAllPreAlerts(false) }) { Text(strings.disableAll) }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PrayerType.entries.forEach { p ->
+                                FilterChip(
+                                    selected = prefs.preAlertEnabledPrayers.contains(p),
+                                    onClick = { onTogglePreAlertPrayer(p) },
+                                    label = { Text(if (isArabic) p.nameAr else p.nameEn) }
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { if (isAudioPlaying) onStopAudio() else onTestPreAlert() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (isAudioPlaying) strings.stopAudio else strings.testPreAlert)
+                        }
+                    }
+
+                    // Sub-card 2: At Prayer Time
+                    SettingsSubCard(title = strings.atPrayerTitle) {
+                        Text(
+                            text = strings.muadhinVoiceLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MuadhinVoice.entries.forEach { voice ->
+                                FilterChip(
+                                    selected = prefs.muadhinVoice == voice,
+                                    onClick = { onSelectVoice(voice) },
+                                    label = { Text(if (isArabic) voice.nameAr else voice.nameEn) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = strings.adhanFormatLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AdhanFormat.entries.forEach { fmt ->
+                                FilterChip(
+                                    selected = prefs.adhanFormat == fmt,
+                                    onClick = { onSelectFormat(fmt) },
+                                    label = { Text(if (isArabic) fmt.nameAr else fmt.nameEn) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { onSetAllAdhan(true) }) { Text(strings.enableAll) }
+                            TextButton(onClick = { onSetAllAdhan(false) }) { Text(strings.disableAll) }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PrayerType.entries.filter { it.supportsAdhan }.forEach { p ->
+                                FilterChip(
+                                    selected = prefs.adhanEnabledPrayers.contains(p),
+                                    onClick = { onToggleAdhanPrayer(p) },
+                                    label = { Text(if (isArabic) p.nameAr else p.nameEn) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.notificationsEnabled,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Switch(
+                                checked = prefs.notificationsEnabled,
+                                onCheckedChange = onToggleNotifications
+                            )
+                        }
+                        Button(
+                            onClick = { if (isAudioPlaying) onStopAudio() else onTestAdhan() },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isAudioPlaying) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                        ) {
+                            Icon(
+                                if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (isAudioPlaying) strings.stopAudio else strings.testAdhan,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    // Sub-card 3: City & Calculation Settings
+                    SettingsSubCard(title = strings.cityAstroTitle) {
+                        OutlinedTextField(
+                            value = citySearchQuery,
+                            onValueChange = onCitySearchChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text(strings.searchCityHint) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            singleLine = true
+                        )
+                        val matchingCities = remember(citySearchQuery) {
+                            val q = citySearchQuery.trim().lowercase()
+                            if (q.isEmpty()) CitiesData.cities.take(8)
+                            else CitiesData.cities.filter {
+                                it.nameAr.contains(q) || it.nameEn.lowercase().contains(q)
+                            }.take(8)
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            matchingCities.forEach { city ->
+                                FilterChip(
+                                    selected = city.id == prefs.selectedCity.id,
+                                    onClick = { onSelectCity(city) },
+                                    label = { Text(if (isArabic) city.nameAr else city.nameEn) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = strings.calcMethodLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CalculationMethod.entries.forEach { m ->
+                                FilterChip(
+                                    selected = prefs.calculationMethod == m,
+                                    onClick = { onSelectMethod(m) },
+                                    label = { Text(if (isArabic) m.nameAr else m.nameEn) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = strings.asrMadhabLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AsrMadhab.entries.forEach { madhab ->
+                                FilterChip(
+                                    selected = prefs.asrMadhab == madhab,
+                                    onClick = { onSelectMadhab(madhab) },
+                                    label = { Text(if (isArabic) madhab.nameAr else madhab.nameEn) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+            // Astronomical Footer (matching screenshot 1)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Explore,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                    Text(
+                        text = "${strings.qiblaDirection}: ${prayerResult.qiblaDegrees.roundToInt()}°",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "${strings.midnightLabel}: ${
+                        PrayerTimeCalculator.formatTime(
+                            prayerResult.midnightHour,
+                            prayerResult.midnightMinute,
+                            prefs.language
+                        )
+                    }",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${strings.lastThirdLabel}: ${
+                        PrayerTimeCalculator.formatTime(
+                            prayerResult.lastThirdHour,
+                            prayerResult.lastThirdMinute,
+                            prefs.language
+                        )
+                    }",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrayerSlotTile(
+    entry: PrayerTimeEntry,
+    isNext: Boolean,
+    isArabic: Boolean,
+    language: AppLanguage,
+    preAlertEnabled: Boolean,
+    adhanEnabled: Boolean,
+    onTogglePreAlert: () -> Unit,
+    onToggleAdhan: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = if (isNext) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    }
+    val borderColor = if (isNext) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = BorderStroke(if (isNext) 1.5.dp else 1.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = if (isArabic) entry.type.nameAr else entry.type.nameEn,
+                style = MaterialTheme.typography.titleSmall,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isNext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = PrayerTimeCalculator.formatTime(entry.hour, entry.minute, language),
+                style = MaterialTheme.typography.titleLarge,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isNext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Amber Pre-alert Pill
+                Surface(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onTogglePreAlert),
+                    color = if (preAlertEnabled) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (preAlertEnabled) MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (preAlertEnabled) {
+                                Icons.Rounded.NotificationsActive
+                            } else {
+                                Icons.Rounded.NotificationsOff
+                            },
+                            contentDescription = "Pre-prayer alert",
+                            modifier = Modifier.size(16.dp),
+                            tint = if (preAlertEnabled) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            }
+                        )
+                    }
+                }
+
+                // Emerald Adhan Sound Pill
+                if (entry.type.supportsAdhan) {
+                    Surface(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onToggleAdhan),
+                        color = if (adhanEnabled) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (adhanEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (adhanEnabled) {
+                                    Icons.Rounded.VolumeUp
+                                } else {
+                                    Icons.Rounded.VolumeOff
+                                },
+                                contentDescription = "Adhan sound",
+                                modifier = Modifier.size(16.dp),
+                                tint = if (adhanEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSubCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun KhatmaTrackerCard(
+    completedJuz: Set<Int>,
+    isArabic: Boolean,
+    strings: UiStrings,
+    onToggleJuz: (Int) -> Unit
+) {
+    val count = completedJuz.size
+    val percent = ((count / 30f) * 100f).roundToInt()
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SectionHeaderPill(
+                title = strings.khatmaTitle,
+                subtitle = "$percent%"
+            )
+            LinearProgressIndicator(
+                progress = { count / 30f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (juz in 1..30) {
+                    val done = completedJuz.contains(juz)
+                    Surface(
+                        modifier = Modifier
+                            .size(width = 46.dp, height = 38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onToggleJuz(juz) },
+                        color = if (done) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (isArabic) "ج$juz" else "J$juz",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (done) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookmarksSectionCard(
+    bookmarks: List<BookmarkEntity>,
+    isArabic: Boolean,
+    strings: UiStrings,
+    onOpenBookmark: (BookmarkEntity) -> Unit,
+    onDeleteBookmark: (BookmarkEntity) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            SectionHeaderPill(
+                title = strings.bookmarksTitle,
+                subtitle = "${bookmarks.size}"
+            )
+            if (bookmarks.isEmpty()) {
+                Text(
+                    text = strings.noBookmarksYet,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                bookmarks.forEach { bm ->
+                    val typeLabel = if (bm.bookmarkType == BookmarkType.MEMORIZATION.id) {
+                        if (isArabic) BookmarkType.MEMORIZATION.nameAr else BookmarkType.MEMORIZATION.nameEn
+                    } else {
+                        if (isArabic) BookmarkType.READING.nameAr else BookmarkType.READING.nameEn
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenBookmark(bm) },
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bookmark,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                                Column {
+                                    Text(
+                                        text = "${if (isArabic) bm.surahNameAr else bm.surahNameEn} (${bm.ayahNumber}) • $typeLabel",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = bm.previewText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { onDeleteBookmark(bm) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

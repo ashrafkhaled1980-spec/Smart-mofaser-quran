@@ -1,0 +1,269 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.model.AppLanguage
+import com.example.ui.AppTab
+import com.example.ui.MainViewModel
+import com.example.ui.UiStrings
+import com.example.ui.screens.AyahStudioScreen
+import com.example.ui.screens.MuadhinScreen
+import com.example.ui.screens.MushafScreen
+import com.example.ui.screens.QiblaAdhkarScreen
+import com.example.ui.screens.ScholarChatScreen
+import com.example.ui.stringsFor
+import com.example.ui.theme.MuadhinMushafTheme
+import com.example.util.configureAppCheck
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
+        configureAppCheck(this, intent)
+
+        enableEdgeToEdge()
+        setContent {
+            val viewModel: MainViewModel = viewModel()
+            val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+            val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+            val mushafStudyMode by viewModel.mushafStudyMode.collectAsStateWithLifecycle()
+            val layoutDirection = if (prefs.language == AppLanguage.AR) {
+                LayoutDirection.Rtl
+            } else {
+                LayoutDirection.Ltr
+            }
+            val strings = stringsFor(prefs.language)
+
+            CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+                MuadhinMushafTheme(darkTheme = prefs.isDarkTheme) {
+                    MainAppShell(
+                        viewModel = viewModel,
+                        activeTab = activeTab,
+                        isFullMushafMode = activeTab == AppTab.MUSHAF && !mushafStudyMode,
+                        isArabic = prefs.language == AppLanguage.AR,
+                        lastReadPage = prefs.lastReadPage,
+                        strings = strings
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class NavItemData(
+    val tab: AppTab,
+    val label: String,
+    val tag: String
+)
+
+@Composable
+private fun MainAppShell(
+    viewModel: MainViewModel,
+    activeTab: AppTab,
+    isFullMushafMode: Boolean,
+    isArabic: Boolean,
+    lastReadPage: Int,
+    strings: UiStrings
+) {
+    BackHandler(enabled = activeTab != AppTab.MUADHIN) {
+        viewModel.selectTab(AppTab.MUADHIN)
+    }
+
+    val navItems = listOf(
+        NavItemData(AppTab.MUADHIN, strings.navMuadhin, "nav_muadhin"),
+        NavItemData(AppTab.MUSHAF, strings.navMushaf, "nav_mushaf"),
+        NavItemData(AppTab.QIBLA_ADHKAR, strings.navQiblaAdhkar, "nav_qibla_adhkar"),
+        NavItemData(AppTab.AI_SCHOLAR, strings.navScholar, "nav_ai_scholar"),
+        NavItemData(AppTab.AYAH_STUDIO, strings.navStudio, "nav_ayah_studio")
+    )
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            if (!isFullMushafMode) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Top Brand Header Row (matching screenshots)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.appTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.toggleLanguage() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .testTag("language_toggle_button")
+                                ) {
+                                    Text(
+                                        text = if (isArabic) "EN" else "عربي",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        Icons.Rounded.Translate,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        viewModel.setMushafStudyMode(false)
+                                        viewModel.openPageInMushaf(lastReadPage)
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .testTag("header_continue_reading_button")
+                                ) {
+                                    Text(
+                                        text = strings.continueReading,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                        // Sleek Horizontal Navigation Tabs with Emerald Underline
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            navItems.forEach { item ->
+                                val selected = activeTab == item.tab
+                                Column(
+                                    modifier = Modifier
+                                        .clickable { viewModel.selectTab(item.tab) }
+                                        .padding(top = 10.dp)
+                                        .testTag(item.tag),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .height(2.5.dp)
+                                            .width(if (selected) 72.dp else 0.dp)
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                RoundedCornerShape(2.dp)
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            when (activeTab) {
+                AppTab.MUADHIN -> MuadhinScreen(viewModel = viewModel, strings = strings)
+                AppTab.MUSHAF -> MushafScreen(viewModel = viewModel, strings = strings)
+                AppTab.QIBLA_ADHKAR -> QiblaAdhkarScreen(viewModel = viewModel, strings = strings)
+                AppTab.AI_SCHOLAR -> ScholarChatScreen(viewModel = viewModel, strings = strings)
+                AppTab.AYAH_STUDIO -> AyahStudioScreen(viewModel = viewModel, strings = strings)
+            }
+        }
+    }
+}
