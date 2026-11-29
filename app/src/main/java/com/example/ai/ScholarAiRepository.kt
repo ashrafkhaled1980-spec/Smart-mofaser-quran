@@ -15,13 +15,21 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val TAG = "ScholarAiRepo"
+private const val APP_CHECK_TIMEOUT_MS = 12_000L
+private const val STREAM_FIRST_CHUNK_TIMEOUT_MS = 22_000L
+private const val UNARY_FALLBACK_TIMEOUT_MS = 30_000L
 
 class ScholarAiRepository {
 
@@ -49,16 +57,15 @@ class ScholarAiRepository {
             userPrompt
         }
 
-        // Ensure an attested App Check token is available before starting the stream
+        // Phase 1: Ensure App Check token within bounded timeout so stalls never hide behind generic 60s timeout
         val preCheckFailure = ensureFreshAppCheckToken(forceRefresh = false)
         if (preCheckFailure != null) {
             throw preCheckFailure
         }
 
+        // Phase 2: Stream response, falling back to unary generateContent if SSE stalls on mobile network
         try {
-            model.generateContentStream(fullPrompt).collect { chunk ->
-                emit(chunk.text.orEmpty())
-            }
+            collectStreamWithUnaryFallback(fullPrompt) { text -> emit(text) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -69,9 +76,7 @@ class ScholarAiRepository {
                 throw refreshError
             }
             try {
-                model.generateContentStream(fullPrompt).collect { chunk ->
-                    emit(chunk.text.orEmpty())
-                }
+                collectStreamWithUnaryFallback(fullPrompt) { text -> emit(text) }
             } catch (retryErr: CancellationException) {
                 throw retryErr
             } catch (retryErr: Exception) {
@@ -83,6 +88,52 @@ class ScholarAiRepository {
                 }
                 throw retryErr
             }
+        }
+    }
+
+    private suspend fun collectStreamWithUnaryFallback(
+        prompt: String,
+        onChunk: suspend (String) -> Unit
+    ) {
+        var receivedAnyChunk = false
+        var timedOutBeforeFirstChunk = false
+        coroutineScope {
+            val streamJob = launch {
+                model.generateContentStream(prompt).collect { chunk ->
+                    val text = chunk.text.orEmpty()
+                    if (text.isNotEmpty()) {
+                        receivedAnyChunk = true
+                        onChunk(text)
+                    }
+                }
+            }
+            val watchdog = launch {
+                delay(STREAM_FIRST_CHUNK_TIMEOUT_MS)
+                if (!receivedAnyChunk && streamJob.isActive) {
+                    timedOutBeforeFirstChunk = true
+                    streamJob.cancel()
+                }
+            }
+            streamJob.join()
+            watchdog.cancel()
+        }
+
+        if (!timedOutBeforeFirstChunk) return
+
+        Log.w(TAG, "Streaming produced no chunk within ${STREAM_FIRST_CHUNK_TIMEOUT_MS}ms; falling back to unary generateContent")
+        val unary = try {
+            withTimeout(UNARY_FALLBACK_TIMEOUT_MS) {
+                model.generateContent(prompt)
+            }
+        } catch (e: TimeoutCancellationException) {
+            throw IllegalStateException(
+                "انتهت مهلة رد نموذج الذكاء الاصطناعي (${UNARY_FALLBACK_TIMEOUT_MS / 1000} ثانية). تأكد من اتصال الإنترنت وحاول مجدداً.",
+                e
+            )
+        }
+        val text = unary.text.orEmpty()
+        if (text.isNotEmpty()) {
+            onChunk(text)
         }
     }
 
@@ -138,7 +189,9 @@ class ScholarAiRepository {
 
     private suspend fun ensureFreshAppCheckToken(forceRefresh: Boolean): IllegalStateException? {
         return try {
-            val result = awaitTask(FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh))
+            val result = withTimeout(APP_CHECK_TIMEOUT_MS) {
+                awaitTask(FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh))
+            }
             if (result.token.isBlank()) {
                 IllegalStateException(
                     "تعذر الحصول على رمز App Check ($activeAppCheckProviderLabel)."
@@ -146,6 +199,12 @@ class ScholarAiRepository {
             } else {
                 null
             }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "App Check token fetch timed out ($activeAppCheckProviderLabel)", e)
+            IllegalStateException(
+                "انتهت مهلة التحقق الأمني App Check ($activeAppCheckProviderLabel) بعد ${APP_CHECK_TIMEOUT_MS / 1000} ثانية. تحقق من اتصال الإنترنت وخدمات Google Play.",
+                e
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

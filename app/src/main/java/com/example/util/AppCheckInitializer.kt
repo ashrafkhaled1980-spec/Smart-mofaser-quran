@@ -75,17 +75,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (siteKey.isNotBlank()) {
-            val appCheck = FirebaseAppCheck.getInstance()
-            appCheck.installAppCheckProviderFactory(
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 RecaptchaAppCheckProviderFactory.getInstance(siteKey)
             )
             activeAppCheckProviderLabel = "reCAPTCHA Enterprise"
             Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-            // Pre-warm reCAPTCHA Enterprise client early so the first AI Scholar call has a valid token ready
-            appCheck.getAppCheckToken(false)
-                .addOnFailureListener { e ->
-                    Log.w(TAG, "Initial App Check pre-warm failed: ${e.message}", e)
-                }
         } else if (BuildConfig.DEBUG) {
             Log.w(TAG, "recaptcha_site_key missing; falling back to DebugAppCheckProviderFactory.")
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
