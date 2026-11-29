@@ -116,6 +116,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.AyahEntity
@@ -1244,6 +1245,7 @@ private fun MushafOrnateBookPage(
                     }
                 }
             } else {
+                val fontScale = density.fontScale.coerceIn(0.75f, 1.5f)
                 val grouped = remember(ayahs) { ayahs.groupBy { it.surahNumber } }
                 val innerWidthIntPx = with(density) { innerWidthDp.roundToPx().coerceAtLeast(100) }
                 val innerHeightIntPx = with(density) { innerHeightDp.roundToPx().coerceAtLeast(100) }
@@ -1252,23 +1254,30 @@ private fun MushafOrnateBookPage(
                     grouped.map { (sNum, list) ->
                         val hasHeader = list.firstOrNull()?.ayahNumber == 1
                         val hasBismillah = hasHeader && sNum != 1 && sNum != 9
-                        val plainText = buildAnnotatedString {
+                        val measuredText = buildAnnotatedString {
                             list.forEach { ayah ->
                                 append(ayah.textUthmani)
-                                append(" ﴿")
-                                append(ArabicNormalizer.toArabicDigits(ayah.ayahNumber))
-                                append("﴾  ")
+                                append(" ")
+                                withStyle(
+                                    SpanStyle(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 0.86.em
+                                    )
+                                ) {
+                                    append("﴿${ArabicNormalizer.toArabicDigits(ayah.ayahNumber)}﴾")
+                                }
+                                append("  ")
                             }
                         }
-                        Triple(hasHeader, hasBismillah, plainText)
+                        Triple(hasHeader, hasBismillah, measuredText)
                     }
                 }
 
                 // Compute adaptive page font size + line height so full pages fill innerHeightDp evenly on phones & tablets
-                val (pageFontSp, lineHeightRatio) = remember(surahMeasureBlocks, innerWidthIntPx, innerHeightIntPx, scaleRatio) {
+                val (pageFontSp, lineHeightRatio) = remember(surahMeasureBlocks, innerWidthIntPx, innerHeightIntPx, scaleRatio, fontScale) {
                     val spacingPx = with(density) { sectionSpacingDp.roundToPx() }
-                    val bannerOnlyPx = with(density) { (54f * scaleRatio.coerceIn(1f, 1.55f)).dp.roundToPx() }
-                    val bannerWithBismillahPx = with(density) { (92f * scaleRatio.coerceIn(1f, 1.55f)).dp.roundToPx() }
+                    val bannerOnlyPx = with(density) { (58f * scaleRatio.coerceIn(1f, 1.65f)).dp.roundToPx() }
+                    val bannerWithBismillahPx = with(density) { (102f * scaleRatio.coerceIn(1f, 1.65f)).dp.roundToPx() }
                     val fixedOverheadPx = with(density) { 8.dp.roundToPx() } + surahMeasureBlocks.sumOf { (hasHeader, hasBismillah, _) ->
                         val bannerH = when {
                             hasBismillah -> bannerWithBismillahPx + spacingPx
@@ -1277,9 +1286,11 @@ private fun MushafOrnateBookPage(
                         }
                         bannerH + spacingPx
                     }
-                    val targetTextHeightPx = (innerHeightIntPx - fixedOverheadPx).coerceAtLeast(120)
+                    val targetTextHeightPx = ((innerHeightIntPx - fixedOverheadPx) * 0.96f).toInt().coerceAtLeast(120)
+                    val totalChars = surahMeasureBlocks.sumOf { it.third.length }
+                    val isShortDecorativePage = totalChars < 450 && surahMeasureBlocks.size == 1
 
-                    fun totalHeightFor(sp: Float, ratio: Float = 1.66f): Int {
+                    fun totalHeightFor(sp: Float, ratio: Float = 1.56f): Int {
                         val style = TextStyle(
                             fontFamily = AmiriFontFamily,
                             fontSize = sp.sp,
@@ -1295,35 +1306,53 @@ private fun MushafOrnateBookPage(
                         }
                     }
 
-                    var low = 14.0f
-                    val highLimit = (24.5f * scaleRatio).coerceIn(24.5f, 44.0f)
-                    var high = highLimit
-                    var best = low
-                    repeat(10) {
-                        val mid = (low + high) / 2f
-                        if (totalHeightFor(mid) <= targetTextHeightPx) {
+                    val low = 14.0f
+                    val highLimit = if (isShortDecorativePage) {
+                        ((27.5f * scaleRatio) / fontScale).coerceIn(26.0f, 38.0f)
+                    } else {
+                        (58.0f / fontScale).coerceIn(48.0f, 72.0f)
+                    }
+                    var searchLow = low
+                    var searchHigh = highLimit
+                    var best = searchLow
+                    repeat(12) {
+                        val mid = (searchLow + searchHigh) / 2f
+                        if (totalHeightFor(mid, 1.56f) <= targetTextHeightPx) {
                             best = mid
-                            low = mid
+                            searchLow = mid
                         } else {
-                            high = mid
+                            searchHigh = mid
                         }
                     }
-                    val resolvedFont = best.coerceIn(14.0f, highLimit)
-                    val baseHeightPx = totalHeightFor(resolvedFont, 1.66f)
-                    // For full-density pages, gently distribute remaining vertical headroom across line height without changing wrapping
-                    val resolvedLineRatio = if (baseHeightPx in (targetTextHeightPx * 0.65f).toInt() until targetTextHeightPx) {
-                        val expanded = (1.66f * (targetTextHeightPx.toFloat() / baseHeightPx.toFloat())).coerceIn(1.66f, 1.88f)
-                        if (totalHeightFor(resolvedFont, expanded) <= targetTextHeightPx) expanded else 1.66f
+                    val resolvedFont = best.coerceIn(low, highLimit)
+
+                    // Distribute remaining vertical space evenly across line height without changing word wrapping
+                    val baseRatio = 1.56f
+                    val maxRatio = if (isShortDecorativePage) 1.92f else 2.35f
+                    val baseHeightPx = totalHeightFor(resolvedFont, baseRatio)
+                    val resolvedLineRatio = if (baseHeightPx in 1 until targetTextHeightPx) {
+                        var rLow = baseRatio
+                        var rHigh = maxRatio
+                        var rBest = baseRatio
+                        repeat(10) {
+                            val rMid = (rLow + rHigh) / 2f
+                            if (totalHeightFor(resolvedFont, rMid) <= targetTextHeightPx) {
+                                rBest = rMid
+                                rLow = rMid
+                            } else {
+                                rHigh = rMid
+                            }
+                        }
+                        rBest
                     } else {
-                        1.66f
+                        baseRatio
                     }
                     resolvedFont to resolvedLineRatio
                 }
 
                 val lineHeightSp = pageFontSp * lineHeightRatio
-                val markerFontSp = (pageFontSp * 0.86f).sp
-                val bannerTitleSp = (pageFontSp * 0.94f).coerceIn(18f, 32f).sp
-                val bannerBismillahSp = (pageFontSp * 0.82f).coerceIn(16f, 27f).sp
+                val bannerTitleSp = (pageFontSp * 0.94f).coerceIn(18f, 38f).sp
+                val bannerBismillahSp = (pageFontSp * 0.82f).coerceIn(16f, 32f).sp
 
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Box(
@@ -1376,7 +1405,7 @@ private fun MushafOrnateBookPage(
                                 val ayahMap = remember(list) {
                                     list.associateBy { "${it.surahNumber}:${it.ayahNumber}" }
                                 }
-                                val annotatedPage: AnnotatedString = remember(list, selectedAyah, markerFontSp) {
+                                val annotatedPage: AnnotatedString = remember(list, selectedAyah) {
                                     buildAnnotatedString {
                                         list.forEach { ayah ->
                                             val key = "${ayah.surahNumber}:${ayah.ayahNumber}"
@@ -1399,7 +1428,7 @@ private fun MushafOrnateBookPage(
                                                     background = if (isSelected) MushafHighlightWarm else Color.Transparent,
                                                     color = if (isSelected) EmeraldPrimary else Color(0xFF9C7232),
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = markerFontSp
+                                                    fontSize = 0.86.em
                                                 )
                                             ) {
                                                 append("﴿$numAr﴾")

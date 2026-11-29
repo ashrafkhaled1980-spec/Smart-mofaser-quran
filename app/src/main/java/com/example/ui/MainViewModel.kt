@@ -108,8 +108,10 @@ sealed interface NearbyMosquesUiState {
         val userLat: Double,
         val userLon: Double,
         val usedLiveGps: Boolean,
+        val isCustomPin: Boolean,
         val accuracyMeters: Int?,
-        val radiusMeters: Int
+        val radiusMeters: Int,
+        val locationLabel: String
     ) : NearbyMosquesUiState
 
     data class Error(
@@ -117,7 +119,9 @@ sealed interface NearbyMosquesUiState {
         val userLat: Double,
         val userLon: Double,
         val usedLiveGps: Boolean,
-        val radiusMeters: Int
+        val isCustomPin: Boolean,
+        val radiusMeters: Int,
+        val locationLabel: String
     ) : NearbyMosquesUiState
 }
 
@@ -466,30 +470,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadNearbyMosques(
         radiusMeters: Int = 2000,
-        forceRefreshGps: Boolean = false
+        forceRefreshGps: Boolean = false,
+        customLat: Double? = null,
+        customLon: Double? = null
     ) {
         viewModelScope.launch {
             _nearbyMosquesState.value = NearbyMosquesUiState.Loading
             val app = getApplication<Application>()
             val isAr = prefs.value.language == AppLanguage.AR
 
-            val liveLoc = acquirePreciseDeviceLocation(app, forceRefresh = forceRefreshGps)
-            val useLive = liveLoc != null
-            val lat = liveLoc?.latitude ?: prefs.value.selectedCity.latitude
-            val lon = liveLoc?.longitude ?: prefs.value.selectedCity.longitude
+            val isCustomPin = customLat != null && customLon != null && isValidCoordinate(customLat, customLon)
+            val liveLoc = if (!isCustomPin) {
+                acquirePreciseDeviceLocation(app, forceRefresh = forceRefreshGps)
+            } else null
+
+            val useLive = !isCustomPin && liveLoc != null
+            val lat = when {
+                isCustomPin -> customLat!!
+                liveLoc != null -> liveLoc.latitude
+                else -> prefs.value.selectedCity.latitude
+            }
+            val lon = when {
+                isCustomPin -> customLon!!
+                liveLoc != null -> liveLoc.longitude
+                else -> prefs.value.selectedCity.longitude
+            }
             val accMeters = liveLoc?.takeIf { it.hasAccuracy() }?.accuracy?.roundToInt()
 
-            if (liveLoc != null) {
+            val resolvedCity = if (isCustomPin || liveLoc != null) {
+                resolveCityFromCoordinates(lat, lon)
+            } else {
+                prefs.value.selectedCity
+            }
+
+            if (!isCustomPin && liveLoc != null) {
                 lastLiveLocation = liveLoc
-                // Keep selectedCity coordinates accurate for the user's current position
-                val resolved = resolveCityFromCoordinates(liveLoc.latitude, liveLoc.longitude)
-                prefsRepo.setCity(resolved)
+                prefsRepo.setCity(resolvedCity)
+            }
+
+            val locationLabel = if (isAr) {
+                listOf(resolvedCity.nameAr, resolvedCity.countryAr).filter { it.isNotBlank() }.joinToString(" — ")
+            } else {
+                listOf(resolvedCity.nameEn, resolvedCity.countryEn).filter { it.isNotBlank() }.joinToString(" — ")
             }
 
             var effectiveRadius = radiusMeters
             var result = nearbyMosquesRepo.findNearbyMosques(lat, lon, effectiveRadius)
-            // If tight initial search (<= 2km) returns very few mosques, automatically widen to 5km
-            if (result.isSuccess && result.getOrNull().orEmpty().size < 3 && effectiveRadius < 5000) {
+            // If tight search returns < 2 mosques, automatically widen to 5km once
+            if (result.isSuccess && result.getOrNull().orEmpty().size < 2 && effectiveRadius < 5000) {
                 effectiveRadius = 5000
                 val widened = nearbyMosquesRepo.findNearbyMosques(lat, lon, effectiveRadius)
                 if (widened.isSuccess) {
@@ -503,21 +531,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     userLat = lat,
                     userLon = lon,
                     usedLiveGps = useLive,
+                    isCustomPin = isCustomPin,
                     accuracyMeters = accMeters,
-                    radiusMeters = effectiveRadius
+                    radiusMeters = effectiveRadius,
+                    locationLabel = locationLabel
                 )
             }.onFailure { err ->
                 Log.w(TAG, "loadNearbyMosques failed", err)
                 _nearbyMosquesState.value = NearbyMosquesUiState.Error(
                     message = if (isAr) {
-                        "تعذر جلب قائمة المساجد القريبة حالياً — يمكنك فتح البحث مباشرة في خرائط جوجل بالأسفل"
+                        "تعذر جلب قائمة المساجد القريبة حالياً — يمكنك تحديث البحث أو فتح خرائط جوجل بالأسفل"
                     } else {
                         err.localizedMessage ?: "Unable to fetch nearby mosques right now"
                     },
                     userLat = lat,
                     userLon = lon,
                     usedLiveGps = useLive,
-                    radiusMeters = effectiveRadius
+                    isCustomPin = isCustomPin,
+                    radiusMeters = effectiveRadius,
+                    locationLabel = locationLabel
                 )
             }
         }

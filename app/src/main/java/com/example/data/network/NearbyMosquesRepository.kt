@@ -22,6 +22,8 @@ import kotlin.math.sqrt
 
 data class NearbyMosque(
     val id: String,
+    val osmType: String,
+    val osmNumericId: Long,
     val nameAr: String,
     val nameEn: String,
     val address: String?,
@@ -34,7 +36,7 @@ class NearbyMosquesRepository {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
@@ -50,15 +52,18 @@ class NearbyMosquesRepository {
         radiusMeters: Int = 2000
     ): Result<List<NearbyMosque>> = withContext(Dispatchers.IO) {
         val clampedRadius = radiusMeters.coerceIn(500, 10_000)
-        // Query OSM for every mosque representation: Muslim place_of_worship, building=mosque,
-        // and Arabic/English mosque-named POIs/buildings so small neighborhood masjids aren't missed.
+        // Query OSM comprehensively for every mosque representation: place_of_worship (muslim/islam/denomination),
+        // building=mosque, amenity=musalla/prayer_room, prayer_room=yes, and Arabic/English mosque names.
         val query = """
-            [out:json][timeout:18];
+            [out:json][timeout:20];
             (
-              nwr["amenity"="place_of_worship"]["religion"="muslim"](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="place_of_worship"]["religion"~"^(muslim|islam)$",i](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="place_of_worship"]["denomination"~"^(sunni|shia|ibadi|ahmadiyya)$",i](around:$clampedRadius,$latitude,$longitude);
               nwr["building"="mosque"](around:$clampedRadius,$latitude,$longitude);
-              nwr["amenity"="place_of_worship"]["name"~"مسجد|جامع|مصلى|زاوية|mosque|masjid|jami",i](around:$clampedRadius,$latitude,$longitude);
-              nwr["name"~"^(مسجد|جامع|مصلى|زاوية)\\s",i](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"~"^(musalla|prayer_room)$",i](around:$clampedRadius,$latitude,$longitude);
+              nwr["prayer_room"="yes"](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="place_of_worship"]["name"~"مسجد|جامع|مصلى|مصلّى|زاوية|mosque|masjid|jami",i](around:$clampedRadius,$latitude,$longitude);
+              nwr["name"~"مسجد|جامع|مصلى|مصلّى|زاوية|mosque|masjid|jami",i](around:$clampedRadius,$latitude,$longitude);
             );
             out center tags;
         """.trimIndent()
@@ -104,6 +109,12 @@ class NearbyMosquesRepository {
         val elements = root.optJSONArray("elements") ?: return emptyList()
         val rawList = mutableListOf<NearbyMosque>()
 
+        val nonMosqueAmenities = setOf(
+            "bus_station", "parking", "fuel", "school", "university",
+            "hospital", "clinic", "pharmacy", "restaurant", "cafe",
+            "bank", "atm", "marketplace", "toilets", "fountain", "grave_yard"
+        )
+
         for (i in 0 until elements.length()) {
             val el = elements.optJSONObject(i) ?: continue
             val tags = el.optJSONObject("tags")
@@ -111,6 +122,25 @@ class NearbyMosquesRepository {
             // Skip explicitly non-Muslim places of worship matched accidentally by name
             val religion = tags?.optString("religion").orEmpty().lowercase()
             if (religion.isNotBlank() && religion != "muslim" && religion != "islam") continue
+
+            val amenity = tags?.optString("amenity").orEmpty().lowercase()
+            val building = tags?.optString("building").orEmpty().lowercase()
+            val prayerRoom = tags?.optString("prayer_room").orEmpty().lowercase()
+            val isExplicitPrayerTag = amenity in setOf("place_of_worship", "musalla", "prayer_room") ||
+                building == "mosque" ||
+                prayerRoom == "yes"
+
+            if (!isExplicitPrayerTag) {
+                val hasTransportOrCommercial =
+                    !tags?.optString("highway").isNullOrBlank() ||
+                        !tags?.optString("railway").isNullOrBlank() ||
+                        !tags?.optString("public_transport").isNullOrBlank() ||
+                        !tags?.optString("aeroway").isNullOrBlank() ||
+                        !tags?.optString("shop").isNullOrBlank() ||
+                        !tags?.optString("route").isNullOrBlank() ||
+                        amenity in nonMosqueAmenities
+                if (hasTransportOrCommercial) continue
+            }
 
             val centerObj = el.optJSONObject("center")
             val lat = centerObj?.optDouble("lat", Double.NaN)
@@ -138,19 +168,24 @@ class NearbyMosquesRepository {
             }
 
             val street = tags?.optString("addr:street").orEmpty().trim()
-            val suburb = tags?.optString("addr:suburb").orEmpty().trim()
+            val quarter = tags?.optString("addr:quarter").orEmpty().trim()
+                .ifBlank { tags?.optString("addr:suburb").orEmpty().trim() }
                 .ifBlank { tags?.optString("addr:neighbourhood").orEmpty().trim() }
                 .ifBlank { tags?.optString("addr:district").orEmpty().trim() }
-            val address = listOf(street, suburb).filter { it.isNotBlank() }.joinToString("، ")
+            val city = tags?.optString("addr:city").orEmpty().trim()
+            val address = listOf(street, quarter, city).filter { it.isNotBlank() }.distinct().joinToString("، ")
                 .ifBlank { null }
 
             val distM = haversineMeters(originLat, originLon, lat, lon).roundToInt()
             val type = el.optString("type", "node")
-            val id = "$type:${el.optLong("id", i.toLong())}"
+            val numericId = el.optLong("id", i.toLong())
+            val id = "$type:$numericId"
 
             rawList.add(
                 NearbyMosque(
                     id = id,
+                    osmType = type,
+                    osmNumericId = numericId,
                     nameAr = primaryAr,
                     nameEn = primaryEn,
                     address = address,
@@ -167,7 +202,7 @@ class NearbyMosquesRepository {
                 .thenByDescending { it.nameAr.isNotBlank() }
         )
 
-        // Deduplicate node + polygon duplicates for the same mosque
+        // Deduplicate node + polygon duplicates for the same mosque without dropping distinct nearby masjids
         val deduped = mutableListOf<NearbyMosque>()
         for (candidate in sorted) {
             val candNorm = normalizeMosqueName(candidate.nameAr.ifBlank { candidate.nameEn })
@@ -176,13 +211,15 @@ class NearbyMosquesRepository {
                     existing.latitude, existing.longitude,
                     candidate.latitude, candidate.longitude
                 )
-                if (distBetween <= 28.0) {
+                val existNorm = normalizeMosqueName(existing.nameAr.ifBlank { existing.nameEn })
+                val sameOrBlankName = candNorm.isBlank() || existNorm.isBlank() ||
+                    existNorm == candNorm || existNorm.contains(candNorm) || candNorm.contains(existNorm)
+
+                if (distBetween <= 22.0 && sameOrBlankName) {
                     true
-                } else if (distBetween <= 90.0 && candNorm.isNotBlank()) {
-                    val existNorm = normalizeMosqueName(existing.nameAr.ifBlank { existing.nameEn })
-                    existNorm.isNotBlank() && (existNorm == candNorm || existNorm.contains(candNorm) || candNorm.contains(existNorm))
                 } else {
-                    false
+                    distBetween <= 95.0 && candNorm.isNotBlank() && existNorm.isNotBlank() &&
+                        (existNorm == candNorm || existNorm.contains(candNorm) || candNorm.contains(existNorm))
                 }
             }
             if (!isDuplicate) {
@@ -203,6 +240,7 @@ class NearbyMosquesRepository {
             .replace("مسجد ", "")
             .replace("جامع ", "")
             .replace("مصلى ", "")
+            .replace("مصلّى ", "")
             .replace("الزاوية ", "")
             .replace("زاوية ", "")
             .replace("mosque", "")
@@ -232,6 +270,20 @@ class NearbyMosquesRepository {
                 val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${mosque.latitude},${mosque.longitude}")
                 context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
             }
+        }
+
+        fun openMosqueInOsm(context: Context, mosque: NearbyMosque) {
+            val url = if (mosque.osmNumericId > 0L && mosque.osmType in setOf("node", "way", "relation")) {
+                "https://www.openstreetmap.org/${mosque.osmType}/${mosque.osmNumericId}"
+            } else {
+                "https://www.openstreetmap.org/?mlat=${mosque.latitude}&mlon=${mosque.longitude}#map=18/${mosque.latitude}/${mosque.longitude}"
+            }
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        }
+
+        fun openAreaInOsm(context: Context, lat: Double, lon: Double, zoom: Int = 15) {
+            val url = "https://www.openstreetmap.org/#map=$zoom/$lat/$lon"
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
         }
 
         fun openAllMosquesInMaps(context: Context, lat: Double, lon: Double, isArabic: Boolean) {

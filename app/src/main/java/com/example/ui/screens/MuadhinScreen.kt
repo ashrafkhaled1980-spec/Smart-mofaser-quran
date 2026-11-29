@@ -533,6 +533,9 @@ fun MuadhinScreen(
             onRefreshGps = { radius ->
                 viewModel.loadNearbyMosques(radiusMeters = radius, forceRefreshGps = true)
             },
+            onSearchAtCoordinates = { radius, lat, lon ->
+                viewModel.loadNearbyMosques(radiusMeters = radius, forceRefreshGps = false, customLat = lat, customLon = lon)
+            },
             onDismiss = { showNearbyMosquesSheet = false }
         )
     }
