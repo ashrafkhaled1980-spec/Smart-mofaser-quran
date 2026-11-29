@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,7 +73,7 @@ import kotlin.math.sinh
 import kotlin.math.tan
 
 private object OsmTileLoader {
-    private val cache = object : LruCache<String, ImageBitmap>(160) {}
+    private val cache = object : LruCache<String, ImageBitmap>(180) {}
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val failedCounts = ConcurrentHashMap<String, Int>()
 
@@ -82,14 +82,24 @@ private object OsmTileLoader {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private val mirrors = listOf(
-        "https://tile.openstreetmap.org",
-        "https://a.tile.openstreetmap.org",
-        "https://b.tile.openstreetmap.org",
-        "https://c.tile.openstreetmap.org"
-    )
+    private val cartoSubdomains = listOf("a", "b", "c", "d")
 
     fun getCached(z: Int, x: Int, y: Int): ImageBitmap? = cache.get("$z/$x/$y")
+
+    private fun fetchTileBytes(url: String): ImageBitmap? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "com.aistudio.muadhinmushaf.qvrxkp/1.0 (Android)")
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+            if (contentType.isNotBlank() && !contentType.startsWith("image/")) return@use null
+            val bytes = resp.body?.bytes() ?: return@use null
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+            bmp.asImageBitmap()
+        }
+    }
 
     suspend fun loadTile(z: Int, x: Int, y: Int): ImageBitmap? {
         val key = "$z/$x/$y"
@@ -99,25 +109,28 @@ private object OsmTileLoader {
 
         return try {
             withContext(Dispatchers.IO) {
-                val mirrorIdx = ((x + y).coerceAtLeast(0)) % mirrors.size
-                val base = mirrors[mirrorIdx]
-                val url = "$base/$z/$x/$y.png"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "MuadhinMushafAndroid/1.0 (Islamic Prayer & Mushaf App)")
-                    .header("Referer", "https://www.openstreetmap.org/")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        failedCounts[key] = (failedCounts[key] ?: 0) + 1
-                        return@withContext null
+                val sub = cartoSubdomains[((x + y).coerceAtLeast(0)) % cartoSubdomains.size]
+                val candidateUrls = listOf(
+                    // CartoDB Voyager (OSM data, fast CDN, high legibility, no volunteer server block)
+                    "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
+                    // OpenStreetMap France Humanitarian style mirror
+                    "https://$sub.tile.openstreetmap.fr/hot/$z/$x/$y.png",
+                    // ArcGIS World Street Map fallback (note: z/y/x ordering)
+                    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x"
+                )
+                for (url in candidateUrls) {
+                    val img = try {
+                        fetchTileBytes(url)
+                    } catch (_: Exception) {
+                        null
                     }
-                    val bytes = resp.body?.bytes() ?: return@withContext null
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
-                    val img = bmp.asImageBitmap()
-                    cache.put(key, img)
-                    img
+                    if (img != null) {
+                        cache.put(key, img)
+                        return@withContext img
+                    }
                 }
+                failedCounts[key] = (failedCounts[key] ?: 0) + 1
+                null
             }
         } catch (_: Exception) {
             failedCounts[key] = (failedCounts[key] ?: 0) + 1
@@ -415,7 +428,13 @@ fun OsmInteractiveMap(
                             modifier = Modifier.size(19.dp)
                         )
                     }
-                    HorizontalDivider(color = Color(0xFFE5E7EB), modifier = Modifier.padding(horizontal = 4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .padding(horizontal = 4.dp)
+                            .background(Color(0xFFE5E7EB))
+                            .size(width = 28.dp, height = 1.dp)
+                    )
                     IconButton(
                         onClick = { zoom = (zoom - 1).coerceAtLeast(12) },
                         modifier = Modifier.size(38.dp)
@@ -495,7 +514,7 @@ fun OsmInteractiveMap(
             modifier = Modifier.align(Alignment.BottomEnd)
         ) {
             Text(
-                text = "© OpenStreetMap contributors",
+                text = "© OpenStreetMap • CARTO",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFF374151),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

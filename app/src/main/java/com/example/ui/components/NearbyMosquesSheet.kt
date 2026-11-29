@@ -364,10 +364,10 @@ fun NearbyMosquesSheet(
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier
                                     .weight(1f, fill = true)
-                                    .widthIn(min = 170.dp)
-                                    .height(52.dp)
+                                    .widthIn(min = 180.dp)
                             )
                         }
 

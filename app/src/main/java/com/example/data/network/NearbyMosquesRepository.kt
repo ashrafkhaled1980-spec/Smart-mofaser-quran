@@ -11,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -42,9 +43,12 @@ class NearbyMosquesRepository {
 
     private val overpassMirrors = listOf(
         "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.osm.ch/api/interpreter",
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
     )
+
+    private val appUserAgent = "com.aistudio.muadhinmushaf.qvrxkp/1.0 (Android)"
 
     suspend fun findNearbyMosques(
         latitude: Double,
@@ -52,10 +56,9 @@ class NearbyMosquesRepository {
         radiusMeters: Int = 2000
     ): Result<List<NearbyMosque>> = withContext(Dispatchers.IO) {
         val clampedRadius = radiusMeters.coerceIn(500, 10_000)
-        // Query OSM comprehensively for every mosque representation: place_of_worship (muslim/islam/denomination),
-        // building=mosque, amenity=musalla/prayer_room, prayer_room=yes, and Arabic/English mosque names.
+        // Strictly indexed Overpass tags so queries execute in <1s without regex full-table timeouts
         val query = """
-            [out:json][timeout:20];
+            [out:json][timeout:15];
             (
               nwr["amenity"="place_of_worship"]["religion"~"^(muslim|islam)$",i](around:$clampedRadius,$latitude,$longitude);
               nwr["amenity"="place_of_worship"]["denomination"~"^(sunni|shia|ibadi|ahmadiyya)$",i](around:$clampedRadius,$latitude,$longitude);
@@ -63,7 +66,6 @@ class NearbyMosquesRepository {
               nwr["amenity"~"^(musalla|prayer_room)$",i](around:$clampedRadius,$latitude,$longitude);
               nwr["prayer_room"="yes"](around:$clampedRadius,$latitude,$longitude);
               nwr["amenity"="place_of_worship"]["name"~"مسجد|جامع|مصلى|مصلّى|زاوية|mosque|masjid|jami",i](around:$clampedRadius,$latitude,$longitude);
-              nwr["name"~"مسجد|جامع|مصلى|مصلّى|زاوية|mosque|masjid|jami",i](around:$clampedRadius,$latitude,$longitude);
             );
             out center tags;
         """.trimIndent()
@@ -76,7 +78,7 @@ class NearbyMosquesRepository {
                 val request = Request.Builder()
                     .url(endpoint)
                     .post(formBody)
-                    .header("User-Agent", "MuadhinMushafAndroid/1.0")
+                    .header("User-Agent", appUserAgent)
                     .build()
 
                 client.newCall(request).execute().use { response ->
@@ -85,8 +87,8 @@ class NearbyMosquesRepository {
                         return@use
                     }
                     val bodyStr = response.body?.string().orEmpty()
-                    if (bodyStr.isBlank()) {
-                        lastError = IllegalStateException("Empty response from Overpass")
+                    if (bodyStr.isBlank() || !bodyStr.trimStart().startsWith("{")) {
+                        lastError = IllegalStateException("Invalid Overpass response")
                         return@use
                     }
                     val parsed = parseOverpassResponse(bodyStr, latitude, longitude)
@@ -97,7 +99,178 @@ class NearbyMosquesRepository {
                 lastError = e
             }
         }
+
+        // Fallback to Nominatim + Photon if Overpass mirrors rate-limit or fail
+        val fallbackList = mutableListOf<NearbyMosque>()
+        var fallbackSucceeded = false
+        try {
+            val nom = fetchFromNominatim(latitude, longitude, clampedRadius)
+            if (nom != null) {
+                fallbackList.addAll(nom)
+                fallbackSucceeded = true
+            }
+        } catch (e: Exception) {
+            Log.w("NearbyMosquesRepo", "Nominatim fallback failed: ${e.message}")
+            lastError = e
+        }
+        try {
+            val pho = fetchFromPhoton(latitude, longitude, clampedRadius)
+            if (pho != null) {
+                fallbackList.addAll(pho)
+                fallbackSucceeded = true
+            }
+        } catch (e: Exception) {
+            Log.w("NearbyMosquesRepo", "Photon fallback failed: ${e.message}")
+            lastError = e
+        }
+
+        if (fallbackSucceeded) {
+            return@withContext Result.success(deduplicateAndSort(fallbackList))
+        }
+
         Result.failure(lastError ?: IllegalStateException("Unable to fetch nearby mosques"))
+    }
+
+    private fun fetchFromNominatim(
+        originLat: Double,
+        originLon: Double,
+        radiusMeters: Int
+    ): List<NearbyMosque>? {
+        val latDelta = radiusMeters / 111_320.0
+        val lonDelta = radiusMeters / (111_320.0 * cos(Math.toRadians(originLat)).coerceAtLeast(0.2))
+        val left = originLon - lonDelta
+        val right = originLon + lonDelta
+        val top = originLat + latDelta
+        val bottom = originLat - latDelta
+
+        val combined = mutableListOf<NearbyMosque>()
+        var anySuccess = false
+        for (q in listOf("mosque", "مسجد")) {
+            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&q=" +
+                URLEncoder.encode(q, "UTF-8") +
+                "&viewbox=$left,$top,$right,$bottom&bounded=1&limit=40&namedetails=1&addressdetails=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", appUserAgent)
+                .header("Accept-Language", "ar,en")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("[")) return@use
+                anySuccess = true
+                val arr = JSONArray(body)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val lat = obj.optString("lat").toDoubleOrNull() ?: continue
+                    val lon = obj.optString("lon").toDoubleOrNull() ?: continue
+                    val dist = haversineMeters(originLat, originLon, lat, lon).roundToInt()
+                    if (dist > radiusMeters) continue
+
+                    val names = obj.optJSONObject("namedetails")
+                    val nameDefault = obj.optString("name").ifBlank {
+                        obj.optString("display_name").substringBefore(",")
+                    }.trim()
+                    val nameAr = names?.optString("name:ar").orEmpty().ifBlank { nameDefault }
+                    val nameEn = names?.optString("name:en").orEmpty().ifBlank { nameDefault }
+                    val addrObj = obj.optJSONObject("address")
+                    val road = addrObj?.optString("road").orEmpty().trim()
+                    val suburb = addrObj?.optString("suburb").orEmpty()
+                        .ifBlank { addrObj?.optString("neighbourhood").orEmpty() }
+                        .ifBlank { addrObj?.optString("city_district").orEmpty() }.trim()
+                    val city = addrObj?.optString("city").orEmpty().trim()
+                    val address = listOf(road, suburb, city).filter { it.isNotBlank() }.distinct().joinToString("، ").ifBlank { null }
+
+                    val osmType = obj.optString("osm_type", "node")
+                    val osmId = obj.optLong("osm_id", i.toLong())
+                    combined.add(
+                        NearbyMosque(
+                            id = "$osmType:$osmId",
+                            osmType = osmType,
+                            osmNumericId = osmId,
+                            nameAr = nameAr,
+                            nameEn = nameEn,
+                            address = address,
+                            latitude = lat,
+                            longitude = lon,
+                            distanceMeters = dist
+                        )
+                    )
+                }
+            }
+        }
+        return if (anySuccess) combined else null
+    }
+
+    private fun fetchFromPhoton(
+        originLat: Double,
+        originLon: Double,
+        radiusMeters: Int
+    ): List<NearbyMosque>? {
+        val combined = mutableListOf<NearbyMosque>()
+        var anySuccess = false
+        for (q in listOf("mosque", "مسجد")) {
+            val url = "https://photon.komoot.io/api/?q=" +
+                URLEncoder.encode(q, "UTF-8") +
+                "&lat=$originLat&lon=$originLon&limit=35"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", appUserAgent)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return@use
+                anySuccess = true
+                val features = JSONObject(body).optJSONArray("features") ?: return@use
+                for (i in 0 until features.length()) {
+                    val feat = features.optJSONObject(i) ?: continue
+                    val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                    if (coords.length() < 2) continue
+                    val lon = coords.optDouble(0, Double.NaN)
+                    val lat = coords.optDouble(1, Double.NaN)
+                    if (lat.isNaN() || lon.isNaN()) continue
+                    val dist = haversineMeters(originLat, originLon, lat, lon).roundToInt()
+                    if (dist > radiusMeters) continue
+
+                    val props = feat.optJSONObject("properties") ?: continue
+                    val osmKey = props.optString("osm_key").lowercase()
+                    val osmVal = props.optString("osm_value").lowercase()
+                    if (osmKey.isNotBlank() && osmVal !in setOf("place_of_worship", "mosque", "musalla", "prayer_room")) {
+                        continue
+                    }
+
+                    val name = props.optString("name").trim()
+                    if (name.isBlank()) continue
+                    val street = props.optString("street").trim()
+                    val district = props.optString("district").trim()
+                    val city = props.optString("city").trim()
+                    val address = listOf(street, district, city).filter { it.isNotBlank() }.distinct().joinToString("، ").ifBlank { null }
+                    val osmTypeRaw = props.optString("osm_type", "N")
+                    val osmType = when (osmTypeRaw.uppercase()) {
+                        "W" -> "way"
+                        "R" -> "relation"
+                        else -> "node"
+                    }
+                    val osmId = props.optLong("osm_id", i.toLong())
+
+                    combined.add(
+                        NearbyMosque(
+                            id = "$osmType:$osmId",
+                            osmType = osmType,
+                            osmNumericId = osmId,
+                            nameAr = name,
+                            nameEn = name,
+                            address = address,
+                            latitude = lat,
+                            longitude = lon,
+                            distanceMeters = dist
+                        )
+                    )
+                }
+            }
+        }
+        return if (anySuccess) combined else null
     }
 
     private fun parseOverpassResponse(
@@ -196,6 +369,10 @@ class NearbyMosquesRepository {
             )
         }
 
+        return deduplicateAndSort(rawList)
+    }
+
+    private fun deduplicateAndSort(rawList: List<NearbyMosque>): List<NearbyMosque> {
         // Sort closest first, preferring named entries when distance ties
         val sorted = rawList.sortedWith(
             compareBy<NearbyMosque> { it.distanceMeters }
