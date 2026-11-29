@@ -99,7 +99,7 @@ class AdhanForegroundService : Service() {
         val helper = audioHelper!!
 
         if (isPreAlert) {
-            helper.playPrePrayerChime(prayer.nameAr, isAlarm = true)
+            helper.playPrePrayerChime(prayer.nameAr, isAlarm = true, initialDelayMs = 950L)
         } else {
             helper.playAdhan(voice, format, prayer.nameAr, isAlarm = true)
         }

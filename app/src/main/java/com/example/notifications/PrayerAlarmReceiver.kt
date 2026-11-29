@@ -93,7 +93,11 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 else "Hayya 'ala-s-Salah — Come to prayer"
             }
 
-            val targetChannel = if (fgsStarted) CHANNEL_ALERTS_ID else CHANNEL_FALLBACK_SOUND_ID
+            val targetChannel = when {
+                isPreAlert -> CHANNEL_PRE_ALERT_ID
+                fgsStarted -> CHANNEL_ALERTS_ID
+                else -> CHANNEL_FALLBACK_SOUND_ID
+            }
             val notification = NotificationCompat.Builder(context, targetChannel)
                 .setSmallIcon(R.drawable.ic_stat_mosque)
                 .setContentTitle(title)
@@ -130,6 +134,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "PrayerAlarmReceiver"
         const val CHANNEL_ALERTS_ID = "prayer_alerts_v2"
+        const val CHANNEL_PRE_ALERT_ID = "prayer_pre_alert_v3"
         const val CHANNEL_FALLBACK_SOUND_ID = "prayer_alerts_sound_v2"
         const val CHANNEL_SERVICE_ID = "adhan_playback_v2"
 
@@ -137,20 +142,40 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-                // 1. High-priority visual + vibration alert channel (audio handled by AdhanForegroundService)
+                // 1. High-priority visual + vibration alert channel for at-prayer (audio handled by AdhanForegroundService)
                 val alertChannel = NotificationChannel(
                     CHANNEL_ALERTS_ID,
                     "تنبيهات مواقيت الصلاة والأذان",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "إشعارات قبل وقت الصلاة وفي وقت الأذان"
+                    description = "إشعارات في وقت الأذان"
                     enableVibration(true)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     setSound(null, null)
                 }
                 nm.createNotificationChannel(alertChannel)
 
-                // 2. Audible fallback channel used only if OS prevents starting background ForegroundService
+                // 2. Dedicated audible pre-prayer reminder channel (chime + alarm audio stream)
+                val preAlertChannel = NotificationChannel(
+                    CHANNEL_PRE_ALERT_ID,
+                    "تذكير ما قبل الصلاة بالصوت",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "تنبيه صوتي ومرئي قبل دخول وقت الصلاة"
+                    enableVibration(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                }
+                nm.createNotificationChannel(preAlertChannel)
+
+                // 3. Audible fallback channel used if OS prevents starting background ForegroundService
                 val fallbackChannel = NotificationChannel(
                     CHANNEL_FALLBACK_SOUND_ID,
                     "رنين تنبيه الصلاة الاحتياطي",
@@ -170,7 +195,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
                 }
                 nm.createNotificationChannel(fallbackChannel)
 
-                // 3. Low-importance silent channel for the ongoing Adhan playback service bar
+                // 4. Low-importance silent channel for the ongoing Adhan playback service bar
                 val serviceChannel = NotificationChannel(
                     CHANNEL_SERVICE_ID,
                     "تشغيل الأذان والتنبيه الصوتي",

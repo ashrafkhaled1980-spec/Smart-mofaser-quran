@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
@@ -82,26 +85,28 @@ private object OsmTileLoader {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private val cartoSubdomains = listOf("a", "b", "c", "d")
-
     fun getCached(z: Int, x: Int, y: Int): ImageBitmap? = cache.get("$z/$x/$y")
 
-    private fun fetchTileBytes(url: String): ImageBitmap? {
+    private fun tileCacheFile(context: Context, z: Int, x: Int, y: Int): File {
+        val dir = File(context.cacheDir, "map_tiles")
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "${z}_${x}_${y}.png")
+    }
+
+    private fun fetchTileBytes(url: String): ByteArray? {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "com.aistudio.muadhinmushaf.qvrxkp/1.0 (Android)")
+            .header("User-Agent", "MuadhinMushafAndroid/1.0 (com.aistudio.muadhinmushaf.qvrxkp)")
             .build()
         return client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
             val contentType = resp.header("Content-Type").orEmpty().lowercase()
             if (contentType.isNotBlank() && !contentType.startsWith("image/")) return@use null
-            val bytes = resp.body?.bytes() ?: return@use null
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-            bmp.asImageBitmap()
+            resp.body?.bytes()
         }
     }
 
-    suspend fun loadTile(z: Int, x: Int, y: Int): ImageBitmap? {
+    suspend fun loadTile(context: Context, z: Int, x: Int, y: Int): ImageBitmap? {
         val key = "$z/$x/$y"
         cache.get(key)?.let { return it }
         if ((failedCounts[key] ?: 0) >= 3) return null
@@ -109,24 +114,36 @@ private object OsmTileLoader {
 
         return try {
             withContext(Dispatchers.IO) {
-                val sub = cartoSubdomains[((x + y).coerceAtLeast(0)) % cartoSubdomains.size]
+                val diskFile = tileCacheFile(context, z, x, y)
+                if (diskFile.exists() && diskFile.length() > 200L) {
+                    val bmp = BitmapFactory.decodeFile(diskFile.absolutePath)
+                    if (bmp != null) {
+                        val img = bmp.asImageBitmap()
+                        cache.put(key, img)
+                        return@withContext img
+                    }
+                }
+
                 val candidateUrls = listOf(
-                    // CartoDB Voyager (OSM data, fast CDN, high legibility, no volunteer server block)
-                    "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
-                    // OpenStreetMap France Humanitarian style mirror
-                    "https://$sub.tile.openstreetmap.fr/hot/$z/$x/$y.png",
-                    // ArcGIS World Street Map fallback (note: z/y/x ordering)
-                    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x"
+                    // ArcGIS World Street Map: keyless public street tiles ({z}/{y}/{x}), zero API-key watermarks
+                    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
+                    // OpenStreetMap DE fallback ({z}/{x}/{y})
+                    "https://tile.openstreetmap.de/$z/$x/$y.png"
                 )
                 for (url in candidateUrls) {
-                    val img = try {
+                    val bytes = try {
                         fetchTileBytes(url)
                     } catch (_: Exception) {
                         null
                     }
-                    if (img != null) {
-                        cache.put(key, img)
-                        return@withContext img
+                    if (bytes != null && bytes.size > 150) {
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (bmp != null) {
+                            runCatching { diskFile.writeBytes(bytes) }
+                            val img = bmp.asImageBitmap()
+                            cache.put(key, img)
+                            return@withContext img
+                        }
                     }
                 }
                 failedCounts[key] = (failedCounts[key] ?: 0) + 1
@@ -181,6 +198,7 @@ fun OsmInteractiveMap(
     onMapLocationTapped: (Double, Double) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val tileSizePx = with(density) { 240.dp.toPx() }.coerceAtLeast(240f)
@@ -217,7 +235,7 @@ fun OsmInteractiveMap(
         }
     }
 
-    // Fetch all visible OSM tiles whenever viewport center/zoom/size changes
+    // Fetch all visible map tiles whenever viewport center/zoom/size changes
     LaunchedEffect(mapCenterLat, mapCenterLon, zoom, canvasWidthPx, canvasHeightPx) {
         if (canvasWidthPx <= 0 || canvasHeightPx <= 0) return@LaunchedEffect
         val maxTileIndex = (1 shl zoom) - 1
@@ -236,7 +254,7 @@ fun OsmInteractiveMap(
                 val tx = ((txRaw % (maxTileIndex + 1)) + (maxTileIndex + 1)) % (maxTileIndex + 1)
                 if (OsmTileLoader.getCached(zoom, tx, ty) == null) {
                     scope.launch {
-                        val loaded = OsmTileLoader.loadTile(zoom, tx, ty)
+                        val loaded = OsmTileLoader.loadTile(context, zoom, tx, ty)
                         if (loaded != null) {
                             tileRevision++
                         }
@@ -507,14 +525,14 @@ fun OsmInteractiveMap(
             }
         }
 
-        // OSM Attribution Pill (bottom-end)
+        // Map Attribution Pill (bottom-end)
         Surface(
             color = Color.White.copy(alpha = 0.88f),
             shape = RoundedCornerShape(topStart = 8.dp),
             modifier = Modifier.align(Alignment.BottomEnd)
         ) {
             Text(
-                text = "© OpenStreetMap • CARTO",
+                text = "© Esri • OpenStreetMap",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFF374151),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

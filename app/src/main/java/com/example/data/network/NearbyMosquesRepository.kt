@@ -48,7 +48,7 @@ class NearbyMosquesRepository {
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
     )
 
-    private val appUserAgent = "com.aistudio.muadhinmushaf.qvrxkp/1.0 (Android)"
+    private val appUserAgent = "MuadhinMushafAndroid/1.0 (com.aistudio.muadhinmushaf.qvrxkp)"
 
     suspend fun findNearbyMosques(
         latitude: Double,
@@ -56,21 +56,23 @@ class NearbyMosquesRepository {
         radiusMeters: Int = 2000
     ): Result<List<NearbyMosque>> = withContext(Dispatchers.IO) {
         val clampedRadius = radiusMeters.coerceIn(500, 10_000)
-        // Strictly indexed Overpass tags so queries execute in <1s without regex full-table timeouts
+        // Fast exact-index Overpass clauses so dense cities (like Medina) never hit regex/memory timeouts
         val query = """
-            [out:json][timeout:15];
+            [out:json][timeout:18];
             (
-              nwr["amenity"="place_of_worship"]["religion"~"^(muslim|islam)$",i](around:$clampedRadius,$latitude,$longitude);
-              nwr["amenity"="place_of_worship"]["denomination"~"^(sunni|shia|ibadi|ahmadiyya)$",i](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="place_of_worship"]["religion"="muslim"](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="place_of_worship"]["religion"="islam"](around:$clampedRadius,$latitude,$longitude);
               nwr["building"="mosque"](around:$clampedRadius,$latitude,$longitude);
-              nwr["amenity"~"^(musalla|prayer_room)$",i](around:$clampedRadius,$latitude,$longitude);
-              nwr["prayer_room"="yes"](around:$clampedRadius,$latitude,$longitude);
-              nwr["amenity"="place_of_worship"]["name"~"مسجد|جامع|مصلى|مصلّى|زاوية|mosque|masjid|jami",i](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="musalla"](around:$clampedRadius,$latitude,$longitude);
+              nwr["amenity"="prayer_room"](around:$clampedRadius,$latitude,$longitude);
+              node["amenity"="place_of_worship"]["name"~"مسجد|جامع|مصلى|mosque|masjid",i](around:$clampedRadius,$latitude,$longitude);
+              way["amenity"="place_of_worship"]["name"~"مسجد|جامع|مصلى|mosque|masjid",i](around:$clampedRadius,$latitude,$longitude);
             );
             out center tags;
         """.trimIndent()
 
         var lastError: Exception? = null
+        var hadCleanEmptyOverpass = false
         for (endpoint in overpassMirrors) {
             try {
                 val formBody = ("data=" + URLEncoder.encode(query, "UTF-8"))
@@ -91,8 +93,21 @@ class NearbyMosquesRepository {
                         lastError = IllegalStateException("Invalid Overpass response")
                         return@use
                     }
-                    val parsed = parseOverpassResponse(bodyStr, latitude, longitude)
-                    return@withContext Result.success(parsed)
+                    val root = JSONObject(bodyStr)
+                    val remark = root.optString("remark").orEmpty()
+                    val parsed = parseOverpassRoot(root, latitude, longitude)
+                    if (parsed.isNotEmpty()) {
+                        return@withContext Result.success(parsed)
+                    }
+                    if (remark.contains("error", ignoreCase = true) ||
+                        remark.contains("timeout", ignoreCase = true) ||
+                        remark.contains("memory", ignoreCase = true)
+                    ) {
+                        Log.w("NearbyMosquesRepo", "Overpass remark on $endpoint: $remark")
+                        lastError = IllegalStateException(remark)
+                    } else {
+                        hadCleanEmptyOverpass = true
+                    }
                 }
             } catch (e: Exception) {
                 Log.w("NearbyMosquesRepo", "Overpass mirror failed ($endpoint): ${e.message}")
@@ -124,8 +139,11 @@ class NearbyMosquesRepository {
             lastError = e
         }
 
-        if (fallbackSucceeded) {
+        if (fallbackSucceeded && (fallbackList.isNotEmpty() || hadCleanEmptyOverpass)) {
             return@withContext Result.success(deduplicateAndSort(fallbackList))
+        }
+        if (hadCleanEmptyOverpass) {
+            return@withContext Result.success(emptyList())
         }
 
         Result.failure(lastError ?: IllegalStateException("Unable to fetch nearby mosques"))
@@ -236,12 +254,16 @@ class NearbyMosquesRepository {
                     val props = feat.optJSONObject("properties") ?: continue
                     val osmKey = props.optString("osm_key").lowercase()
                     val osmVal = props.optString("osm_value").lowercase()
-                    if (osmKey.isNotBlank() && osmVal !in setOf("place_of_worship", "mosque", "musalla", "prayer_room")) {
-                        continue
-                    }
-
                     val name = props.optString("name").trim()
                     if (name.isBlank()) continue
+                    val isMosqueName = name.contains("مسجد") || name.contains("جامع") ||
+                        name.contains("مصلى") || name.contains("mosque", ignoreCase = true) ||
+                        name.contains("masjid", ignoreCase = true)
+                    val isExplicitOsmMosque = osmVal in setOf("place_of_worship", "mosque", "musalla", "prayer_room")
+                    val isExcludedType = osmKey in setOf("highway", "railway", "shop", "landuse", "route")
+                    if (!isExplicitOsmMosque && (!isMosqueName || isExcludedType)) {
+                        continue
+                    }
                     val street = props.optString("street").trim()
                     val district = props.optString("district").trim()
                     val city = props.optString("city").trim()
@@ -273,12 +295,11 @@ class NearbyMosquesRepository {
         return if (anySuccess) combined else null
     }
 
-    private fun parseOverpassResponse(
-        jsonBody: String,
+    private fun parseOverpassRoot(
+        root: JSONObject,
         originLat: Double,
         originLon: Double
     ): List<NearbyMosque> {
-        val root = JSONObject(jsonBody)
         val elements = root.optJSONArray("elements") ?: return emptyList()
         val rawList = mutableListOf<NearbyMosque>()
 

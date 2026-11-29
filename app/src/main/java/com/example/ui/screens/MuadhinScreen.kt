@@ -159,6 +159,9 @@ fun MuadhinScreen(
     var exactAlarmPermGranted by remember {
         mutableStateOf(PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context))
     }
+    var batteryOptIgnored by remember {
+        mutableStateOf(PrayerAlarmScheduler.isIgnoringBatteryOptimizations(context))
+    }
     var promptedNotifOnLaunch by rememberSaveable { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -182,17 +185,25 @@ fun MuadhinScreen(
         notificationsPermGranted = granted
         viewModel.setNotificationsEnabled(granted)
         if (granted) viewModel.rescheduleAlarms()
+        if (PrayerAlarmScheduler.shouldPromptBatteryOptOnInstall(context)) {
+            PrayerAlarmScheduler.markBatteryOptPrompted(context)
+            PrayerAlarmScheduler.requestIgnoreBatteryOptimizations(context)
+        }
     }
 
-    // Automatically request Android 13+ POST_NOTIFICATIONS on first launch when prayer notifications are enabled
+    // Request Android 13+ POST_NOTIFICATIONS and Battery Optimization bypass on first install
     LaunchedEffect(prefs.notificationsEnabled) {
         notificationsPermGranted = checkPostNotificationsGranted()
         exactAlarmPermGranted = PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context)
+        batteryOptIgnored = PrayerAlarmScheduler.isIgnoringBatteryOptimizations(context)
         if (prefs.notificationsEnabled && !notificationsPermGranted && !promptedNotifOnLaunch &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {
             promptedNotifOnLaunch = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (PrayerAlarmScheduler.shouldPromptBatteryOptOnInstall(context)) {
+            PrayerAlarmScheduler.markBatteryOptPrompted(context)
+            PrayerAlarmScheduler.requestIgnoreBatteryOptimizations(context)
         }
     }
 
@@ -202,6 +213,7 @@ fun MuadhinScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsPermGranted = checkPostNotificationsGranted()
                 exactAlarmPermGranted = PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context)
+                batteryOptIgnored = PrayerAlarmScheduler.isIgnoringBatteryOptimizations(context)
                 viewModel.rescheduleAlarms()
             }
         }
@@ -264,11 +276,12 @@ fun MuadhinScreen(
                 )
             }
 
-            if (prefs.notificationsEnabled && (!notificationsPermGranted || !exactAlarmPermGranted)) {
+            if (prefs.notificationsEnabled && (!notificationsPermGranted || !exactAlarmPermGranted || !batteryOptIgnored)) {
                 item {
                     AlarmPermissionWarningBanner(
                         needsNotifications = !notificationsPermGranted,
                         needsExactAlarm = !exactAlarmPermGranted,
+                        needsBatteryExemption = !batteryOptIgnored,
                         isArabic = isArabic,
                         onGrantNotifications = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -289,6 +302,9 @@ fun MuadhinScreen(
                                 )
                                 context.startActivity(intent)
                             }
+                        },
+                        onGrantBatteryExemption = {
+                            PrayerAlarmScheduler.requestIgnoreBatteryOptimizations(context)
                         }
                     )
                 }
@@ -668,10 +684,12 @@ private fun LocationAndDateBar(
 private fun AlarmPermissionWarningBanner(
     needsNotifications: Boolean,
     needsExactAlarm: Boolean,
+    needsBatteryExemption: Boolean,
     isArabic: Boolean,
     onGrantNotifications: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
-    onGrantExactAlarm: () -> Unit
+    onGrantExactAlarm: () -> Unit,
+    onGrantBatteryExemption: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
@@ -697,9 +715,9 @@ private fun AlarmPermissionWarningBanner(
                 )
                 Text(
                     text = if (isArabic) {
-                        "تفعيل تنبيهات الأذان قبل وفي وقت الصلاة"
+                        "تفعيل تنبيهات الأذان واستمرار العمل في الخلفية"
                     } else {
-                        "Enable Adhan & Pre-Prayer Permissions"
+                        "Enable Adhan, Alerts & Background Execution"
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -708,9 +726,9 @@ private fun AlarmPermissionWarningBanner(
             }
             Text(
                 text = if (isArabic) {
-                    "لكي يظهر الإشعار ويعمل صوت التنبيه والأذان في موعده على هاتفك حتى عند إغلاق الشاشة، يرجى منح الأذونات المطلوبة:"
+                    "لكي يظهر الإشعار ويعمل صوت التذكير والأذان في موعده باستمرار حتى مع إغلاق الشاشة، يرجى منح الأذونات التالية:"
                 } else {
-                    "To deliver notifications and play the Adhan voice accurately on time even while the screen is off, allow these permissions:"
+                    "To deliver notifications and play reminder & Adhan audio reliably even while the screen is off, allow these permissions:"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
@@ -725,7 +743,9 @@ private fun AlarmPermissionWarningBanner(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.height(40.dp)
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("grant_notifications_button")
                     ) {
                         Text(
                             text = if (isArabic) "السماح بالإشعارات" else "Allow Notifications",
@@ -752,10 +772,30 @@ private fun AlarmPermissionWarningBanner(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.height(40.dp)
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("grant_exact_alarm_button")
                     ) {
                         Text(
                             text = if (isArabic) "تفعيل المنبه الدقيق للأذان" else "Allow Exact Alarms",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (needsBatteryExemption) {
+                    Button(
+                        onClick = onGrantBatteryExemption,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("grant_battery_exemption_button")
+                    ) {
+                        Text(
+                            text = if (isArabic) "تجاوز قيود البطارية" else "Disable Battery Optimization",
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold

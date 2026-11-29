@@ -4,7 +4,10 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import com.example.MainActivity
 import com.example.data.local.UserPrefsState
 import com.example.data.model.PrayerType
@@ -21,6 +24,8 @@ object PrayerAlarmScheduler {
 
     private const val ACTION_PRAYER_ALARM_PREFIX = "com.example.notifications.ACTION_PRAYER_ALARM_"
     private const val MAX_DAY_SLOTS = 36
+    private const val INSTALL_PROMPTS_PREFS = "install_permission_prompts"
+    private const val KEY_BATTERY_OPT_PROMPTED = "battery_opt_prompted"
 
     fun canScheduleExactPrayerAlarms(context: Context): Boolean {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
@@ -28,6 +33,51 @@ object PrayerAlarmScheduler {
             alarmManager.canScheduleExactAlarms()
         } else {
             true
+        }
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun shouldPromptBatteryOptOnInstall(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        if (isIgnoringBatteryOptimizations(context)) return false
+        val prefs = context.getSharedPreferences(INSTALL_PROMPTS_PREFS, Context.MODE_PRIVATE)
+        return !prefs.getBoolean(KEY_BATTERY_OPT_PROMPTED, false)
+    }
+
+    fun markBatteryOptPrompted(context: Context) {
+        context.getSharedPreferences(INSTALL_PROMPTS_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BATTERY_OPT_PROMPTED, true)
+            .apply()
+    }
+
+    fun requestIgnoreBatteryOptimizations(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(fallback)
+            } catch (_: Exception) {
+            }
         }
     }
 

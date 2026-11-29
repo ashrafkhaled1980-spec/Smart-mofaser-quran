@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -16,6 +17,7 @@ import android.speech.tts.Voice
 import android.util.Log
 import com.example.data.model.AdhanFormat
 import com.example.data.model.MuadhinVoice
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -46,16 +49,31 @@ private data class AdhanAudioSpec(
     val mirrorUrl: String
 )
 
+private enum class TtsState {
+    INITIALIZING,
+    READY,
+    FAILED
+}
+
 class AudioManagerHelper(context: Context) {
 
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var tts: TextToSpeech? = null
+    @Volatile
     private var ttsReady = false
+    @Volatile
+    private var ttsState = TtsState.INITIALIZING
+    private val ttsInitSignal = CompletableDeferred<Boolean>()
     private var mediaPlayer: MediaPlayer? = null
+    private var fallbackRingtonePlayer: MediaPlayer? = null
     private var chimeJob: Job? = null
     private var twoTakbirJob: Job? = null
+    private var prepareTimeoutJob: Job? = null
+    private var pendingSpeechJob: Job? = null
+    private var ttsWatchdogJob: Job? = null
+    private var alarmFallbackJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val cacheDir: File by lazy {
@@ -75,62 +93,81 @@ class AudioManagerHelper(context: Context) {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
-    private data class PendingSpeech(
-        val text: String,
-        val pitch: Float,
-        val rate: Float,
-        val isAlarm: Boolean
-    )
-
-    @Volatile
-    private var pendingSpeech: PendingSpeech? = null
-
     @Volatile
     private var selectedMaleVoice: Voice? = null
 
     @Volatile
     private var hasConfirmedMaleVoice = false
 
+    @Volatile
+    private var activeUtteranceFallback: (() -> Unit)? = null
+
     init {
-        tts = TextToSpeech(appContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = tts ?: return@TextToSpeech
-                val res = engine.setLanguage(Locale("ar", "SA"))
-                ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
-                if (!ttsReady) {
-                    engine.setLanguage(Locale("ar"))
-                    ttsReady = true
-                }
-                selectBestMaleArabicVoice(engine)
-                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        _isPlaying.value = true
+        try {
+            tts = TextToSpeech(appContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val engine = tts ?: run {
+                        ttsState = TtsState.FAILED
+                        ttsInitSignal.complete(false)
+                        return@TextToSpeech
                     }
+                    val resSa = engine.setLanguage(Locale("ar", "SA"))
+                    var supported = resSa != TextToSpeech.LANG_MISSING_DATA &&
+                        resSa != TextToSpeech.LANG_NOT_SUPPORTED
+                    if (!supported) {
+                        val resAr = engine.setLanguage(Locale("ar"))
+                        supported = resAr != TextToSpeech.LANG_MISSING_DATA &&
+                            resAr != TextToSpeech.LANG_NOT_SUPPORTED
+                    }
+                    ttsReady = supported
+                    ttsState = if (supported) TtsState.READY else TtsState.FAILED
+                    if (supported) {
+                        selectBestMaleArabicVoice(engine)
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                ttsWatchdogJob?.cancel()
+                                ttsWatchdogJob = null
+                                _isPlaying.value = true
+                            }
 
-                    override fun onDone(utteranceId: String?) {
-                        _isPlaying.value = false
-                        abandonAudioFocus()
-                    }
+                            override fun onDone(utteranceId: String?) {
+                                ttsWatchdogJob?.cancel()
+                                ttsWatchdogJob = null
+                                activeUtteranceFallback = null
+                                _isPlaying.value = false
+                                abandonAudioFocus()
+                            }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        _isPlaying.value = false
-                        abandonAudioFocus()
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                ttsWatchdogJob?.cancel()
+                                ttsWatchdogJob = null
+                                val fallback = activeUtteranceFallback
+                                activeUtteranceFallback = null
+                                if (fallback != null) {
+                                    scope.launch(Dispatchers.Main) { fallback() }
+                                } else {
+                                    _isPlaying.value = false
+                                    abandonAudioFocus()
+                                }
+                            }
+                        })
+                    } else {
+                        Log.w(TAG, "Arabic TextToSpeech language unavailable on this device (resSa=$resSa)")
                     }
-                })
-                pendingSpeech?.let { pending ->
-                    pendingSpeech = null
-                    scope.launch(Dispatchers.Main) {
-                        speakArabic(pending.text, pending.pitch, pending.rate, pending.isAlarm)
-                    }
+                    ttsInitSignal.complete(supported)
+                } else {
+                    ttsReady = false
+                    ttsState = TtsState.FAILED
+                    ttsInitSignal.complete(false)
+                    Log.w(TAG, "TextToSpeech init failed with status=$status")
                 }
-            } else {
-                ttsReady = false
-                pendingSpeech = null
-                _isPlaying.value = false
-                abandonAudioFocus()
-                Log.w(TAG, "TextToSpeech init failed with status=$status")
             }
+        } catch (e: Exception) {
+            ttsReady = false
+            ttsState = TtsState.FAILED
+            ttsInitSignal.complete(false)
+            Log.w(TAG, "TextToSpeech construction failed: ${e.message}")
         }
     }
 
@@ -186,20 +223,24 @@ class AudioManagerHelper(context: Context) {
 
     fun prefetchVoice(voice: MuadhinVoice) {
         val spec = adhanSpecFor(voice)
-        prefetchSingle(spec.regularCacheName, spec.regularUrl)
-        prefetchSingle(spec.fajrCacheName, spec.fajrUrl)
+        prefetchSingle(spec.regularCacheName, listOf(spec.regularUrl, spec.mirrorUrl))
+        prefetchSingle(spec.fajrCacheName, listOf(spec.fajrUrl, spec.mirrorUrl))
     }
 
-    private fun prefetchSingle(cacheName: String, url: String) {
+    private fun prefetchSingle(cacheName: String, urls: List<String>) {
         val target = File(cacheDir, cacheName)
         if (target.exists() && target.length() > MIN_VALID_MP3_BYTES) return
         if (!inFlightDownloads.add(cacheName)) return
 
         scope.launch(Dispatchers.IO) {
             try {
-                downloadToFile(url, target)
-            } catch (e: Exception) {
-                Log.w(TAG, "Adhan prefetch skipped for $cacheName: ${e.message}")
+                for (url in urls) {
+                    try {
+                        if (downloadToFile(url, target)) break
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Adhan prefetch failed for $cacheName from $url: ${e.message}")
+                    }
+                }
             } finally {
                 inFlightDownloads.remove(cacheName)
             }
@@ -226,7 +267,11 @@ class AudioManagerHelper(context: Context) {
         }
     }
 
-    fun playPrePrayerChime(prayerNameAr: String? = null, isAlarm: Boolean = false) {
+    fun playPrePrayerChime(
+        prayerNameAr: String? = null,
+        isAlarm: Boolean = false,
+        initialDelayMs: Long = 0L
+    ) {
         stopAll()
         val announcement = when {
             prayerNameAr.isNullOrBlank() -> "اقتربت الصلاة"
@@ -236,21 +281,36 @@ class AudioManagerHelper(context: Context) {
         val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
 
         chimeJob = scope.launch(Dispatchers.IO) {
-            requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SONIFICATION)
             _isPlaying.value = true
             var handedOffToTts = false
             try {
-                // Gentle 3-note Islamic harmonic chime (C5 -> E5 -> G5)
-                playHarmonicTone(523.25, 320, usage)
-                delay(60)
-                playHarmonicTone(659.25, 320, usage)
-                delay(60)
-                playHarmonicTone(783.99, 500, usage)
+                if (initialDelayMs > 0L) {
+                    delay(initialDelayMs)
+                }
+                if (!isActive) return@launch
+                requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SONIFICATION)
+
+                // Clear, warm 3-note Islamic harmonic chime (C5 -> E5 -> G5)
+                playHarmonicTone(523.25, 340, usage, gain = 0.85)
+                delay(55)
+                playHarmonicTone(659.25, 340, usage, gain = 0.85)
+                delay(55)
+                playHarmonicTone(783.99, 520, usage, gain = 0.85)
                 delay(120)
+
                 if (isActive) {
                     handedOffToTts = true
                     scope.launch(Dispatchers.Main) {
-                        speakArabic(announcement, pitch = 0.94f, rate = 0.88f, isAlarm = isAlarm)
+                        speakArabic(
+                            text = announcement,
+                            pitch = 0.94f,
+                            rate = 0.88f,
+                            isAlarm = isAlarm,
+                            onFallbackIfUnavailable = {
+                                _isPlaying.value = false
+                                abandonAudioFocus()
+                            }
+                        )
                     }
                 }
             } finally {
@@ -276,7 +336,7 @@ class AudioManagerHelper(context: Context) {
         val cachedFile = File(cacheDir, cacheName)
 
         // Ensure this voice is cached for reliable offline prayer alarms
-        prefetchSingle(cacheName, primaryUrl)
+        prefetchSingle(cacheName, listOf(primaryUrl, spec.mirrorUrl))
 
         val sources = buildList {
             if (cachedFile.exists() && cachedFile.length() > MIN_VALID_MP3_BYTES) {
@@ -302,7 +362,20 @@ class AudioManagerHelper(context: Context) {
             format = format,
             isAlarm = isAlarm,
             ttsFallback = {
-                speakArabic(ttsFallbackText, pitch = voice.pitch, rate = voice.rate, isAlarm = isAlarm)
+                speakArabic(
+                    text = ttsFallbackText,
+                    pitch = voice.pitch,
+                    rate = voice.rate,
+                    isAlarm = isAlarm,
+                    onFallbackIfUnavailable = {
+                        if (isAlarm) {
+                            playSystemAlarmToneFallback()
+                        } else {
+                            _isPlaying.value = false
+                            abandonAudioFocus()
+                        }
+                    }
+                )
             }
         )
     }
@@ -314,13 +387,17 @@ class AudioManagerHelper(context: Context) {
         isAlarm: Boolean,
         ttsFallback: () -> Unit
     ) {
+        prepareTimeoutJob?.cancel()
+        prepareTimeoutJob = null
+
         if (index >= sources.size) {
-            Log.w(TAG, "All real Adhan sources failed; falling back to TTS")
+            Log.w(TAG, "All real Adhan sources failed; falling back to TTS / system alarm")
             ttsFallback()
             return
         }
 
         val source = sources[index]
+        val isLocalFile = !source.startsWith("http")
         try {
             _isPlaying.value = true
             val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
@@ -335,12 +412,16 @@ class AudioManagerHelper(context: Context) {
                 )
                 setDataSource(source)
                 setOnPreparedListener { player ->
+                    prepareTimeoutJob?.cancel()
+                    prepareTimeoutJob = null
                     player.start()
                     if (format == AdhanFormat.TWO_TAKBIRS) {
                         scheduleTwoTakbirsFadeOut(player)
                     }
                 }
                 setOnCompletionListener { player ->
+                    prepareTimeoutJob?.cancel()
+                    prepareTimeoutJob = null
                     twoTakbirJob?.cancel()
                     twoTakbirJob = null
                     _isPlaying.value = false
@@ -350,6 +431,8 @@ class AudioManagerHelper(context: Context) {
                 }
                 setOnErrorListener { player, what, extra ->
                     Log.w(TAG, "Adhan MediaPlayer error ($what/$extra) on source #$index: $source")
+                    prepareTimeoutJob?.cancel()
+                    prepareTimeoutJob = null
                     twoTakbirJob?.cancel()
                     twoTakbirJob = null
                     player.release()
@@ -360,9 +443,89 @@ class AudioManagerHelper(context: Context) {
                 prepareAsync()
             }
             mediaPlayer = mp
+
+            // Never let an unreachable remote HTTPS stream hang in silence
+            val timeoutMs = if (isLocalFile) 3_000L else 5_500L
+            prepareTimeoutJob = scope.launch(Dispatchers.Main) {
+                delay(timeoutMs)
+                if (mediaPlayer === mp) {
+                    Log.w(TAG, "Adhan prepareAsync timed out after ${timeoutMs}ms on source #$index: $source")
+                    try {
+                        mp.reset()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        mp.release()
+                    } catch (_: Exception) {
+                    }
+                    if (mediaPlayer === mp) mediaPlayer = null
+                    playAdhanFromSources(sources, index + 1, format, isAlarm, ttsFallback)
+                }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to start Adhan source #$index ($source): ${e.message}")
+            prepareTimeoutJob?.cancel()
+            prepareTimeoutJob = null
             playAdhanFromSources(sources, index + 1, format, isAlarm, ttsFallback)
+        }
+    }
+
+    private fun playSystemAlarmToneFallback() {
+        alarmFallbackJob?.cancel()
+        alarmFallbackJob = scope.launch(Dispatchers.Main) {
+            _isPlaying.value = true
+            requestAudioFocus(AudioAttributes.USAGE_ALARM, AudioAttributes.CONTENT_TYPE_SONIFICATION)
+
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+
+            if (uri != null) {
+                try {
+                    val player = MediaPlayer().apply {
+                        setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                        setDataSource(appContext, uri)
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
+                    fallbackRingtonePlayer = player
+                    delay(12_000L)
+                    if (fallbackRingtonePlayer === player) {
+                        try {
+                            if (player.isPlaying) player.stop()
+                            player.release()
+                        } catch (_: Exception) {
+                        }
+                        fallbackRingtonePlayer = null
+                    }
+                    _isPlaying.value = false
+                    abandonAudioFocus()
+                    return@launch
+                } catch (e: Exception) {
+                    Log.w(TAG, "System alarm ringtone fallback failed: ${e.message}")
+                }
+            }
+
+            // Final hardware-independent offline acoustic Takbir chime fallback
+            try {
+                repeat(2) {
+                    if (!isActive) return@repeat
+                    playHarmonicTone(587.33, 450, AudioAttributes.USAGE_ALARM, gain = 0.90)
+                    delay(90)
+                    playHarmonicTone(783.99, 650, AudioAttributes.USAGE_ALARM, gain = 0.90)
+                    delay(260)
+                }
+            } finally {
+                _isPlaying.value = false
+                abandonAudioFocus()
+            }
         }
     }
 
@@ -429,44 +592,74 @@ class AudioManagerHelper(context: Context) {
         text: String,
         pitch: Float = 0.94f,
         rate: Float = 0.88f,
-        isAlarm: Boolean = false
+        isAlarm: Boolean = false,
+        onFallbackIfUnavailable: (() -> Unit)? = null
     ) {
-        if (!ttsReady) {
-            pendingSpeech = PendingSpeech(text, pitch, rate, isAlarm)
+        pendingSpeechJob?.cancel()
+        ttsWatchdogJob?.cancel()
+        pendingSpeechJob = scope.launch(Dispatchers.Main) {
             _isPlaying.value = true
-            return
-        }
-        val engine = tts ?: run {
-            _isPlaying.value = false
-            return
-        }
-        selectedMaleVoice?.let { voice ->
-            if (engine.voice?.name != voice.name) {
-                engine.voice = voice
+            if (ttsState == TtsState.INITIALIZING) {
+                withTimeoutOrNull(3_200L) { ttsInitSignal.await() }
             }
-        }
-        val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
-        requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SPEECH)
-        engine.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(usage)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
-        val effectivePitch = if (hasConfirmedMaleVoice) {
-            pitch.coerceAtMost(0.96f)
-        } else {
-            // Shift pitch down into a natural male vocal register if no dedicated male voice pack is installed
-            pitch.coerceAtMost(0.72f)
-        }
-        engine.setPitch(effectivePitch)
-        engine.setSpeechRate(rate)
-        val params = Bundle()
-        _isPlaying.value = true
-        val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "utt_${System.currentTimeMillis()}")
-        if (res != TextToSpeech.SUCCESS) {
-            _isPlaying.value = false
-            abandonAudioFocus()
+            val engine = tts
+            if (ttsState != TtsState.READY || !ttsReady || engine == null) {
+                Log.w(TAG, "Arabic TTS unavailable (state=$ttsState); running fallback")
+                if (onFallbackIfUnavailable != null) {
+                    onFallbackIfUnavailable()
+                } else {
+                    _isPlaying.value = false
+                    abandonAudioFocus()
+                }
+                return@launch
+            }
+
+            selectedMaleVoice?.let { voice ->
+                if (engine.voice?.name != voice.name) {
+                    engine.voice = voice
+                }
+            }
+            val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
+            requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SPEECH)
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            val effectivePitch = if (hasConfirmedMaleVoice) {
+                pitch.coerceAtMost(0.96f)
+            } else {
+                // Shift pitch down into a natural male vocal register if no dedicated male voice pack is installed
+                pitch.coerceAtMost(0.72f)
+            }
+            engine.setPitch(effectivePitch)
+            engine.setSpeechRate(rate)
+            activeUtteranceFallback = onFallbackIfUnavailable
+            val params = Bundle()
+            val uttId = "utt_${System.currentTimeMillis()}"
+            val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+            if (res != TextToSpeech.SUCCESS) {
+                activeUtteranceFallback = null
+                if (onFallbackIfUnavailable != null) {
+                    onFallbackIfUnavailable()
+                } else {
+                    _isPlaying.value = false
+                    abandonAudioFocus()
+                }
+                return@launch
+            }
+
+            // Watchdog in case OEM TTS accepts speak() yet silently drops utterance in background
+            ttsWatchdogJob = scope.launch(Dispatchers.Main) {
+                delay(3_500L)
+                if (activeUtteranceFallback != null) {
+                    Log.w(TAG, "TTS utterance did not start within 3.5s; triggering fallback")
+                    val fb = activeUtteranceFallback
+                    activeUtteranceFallback = null
+                    fb?.invoke()
+                }
+            }
         }
     }
 
@@ -517,7 +710,15 @@ class AudioManagerHelper(context: Context) {
         chimeJob = null
         twoTakbirJob?.cancel()
         twoTakbirJob = null
-        pendingSpeech = null
+        prepareTimeoutJob?.cancel()
+        prepareTimeoutJob = null
+        pendingSpeechJob?.cancel()
+        pendingSpeechJob = null
+        ttsWatchdogJob?.cancel()
+        ttsWatchdogJob = null
+        alarmFallbackJob?.cancel()
+        alarmFallbackJob = null
+        activeUtteranceFallback = null
         try {
             mediaPlayer?.let {
                 if (it.isPlaying) it.stop()
@@ -526,29 +727,44 @@ class AudioManagerHelper(context: Context) {
         } catch (_: Exception) {
         }
         mediaPlayer = null
-        tts?.stop()
+        try {
+            fallbackRingtonePlayer?.let {
+                if (it.isPlaying) it.stop()
+                it.release()
+            }
+        } catch (_: Exception) {
+        }
+        fallbackRingtonePlayer = null
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
         abandonAudioFocus()
         _isPlaying.value = false
     }
 
     fun release() {
         stopAll()
-        tts?.shutdown()
+        try {
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
     }
 
     private suspend fun playHarmonicTone(
         freqHz: Double,
         durationMs: Int,
-        usage: Int = AudioAttributes.USAGE_NOTIFICATION
+        usage: Int = AudioAttributes.USAGE_NOTIFICATION,
+        gain: Double = 0.75
     ) {
         val sampleRate = 22050
         val count = (sampleRate * durationMs / 1000)
         val samples = ShortArray(count)
         for (i in 0 until count) {
             val t = i.toDouble() / sampleRate
-            val env = exp(-3.5 * t)
+            val env = exp(-2.8 * t)
             val wave = 0.65 * sin(2.0 * PI * freqHz * t) + 0.25 * sin(2.0 * PI * freqHz * 2.0 * t)
-            samples[i] = (wave * env * Short.MAX_VALUE * 0.45).toInt().toShort()
+            samples[i] = (wave * env * Short.MAX_VALUE * gain).toInt().coerceIn(-32767, 32767).toShort()
         }
         val track = AudioTrack.Builder()
             .setAudioAttributes(
