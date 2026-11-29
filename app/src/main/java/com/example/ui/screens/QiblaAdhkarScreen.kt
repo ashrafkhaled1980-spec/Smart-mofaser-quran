@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -94,6 +99,7 @@ import com.example.data.model.DhikrCategory
 import com.example.data.seed.AdhkarAndNamesData
 import com.example.ui.MainViewModel
 import com.example.ui.UiStrings
+import com.example.ui.components.NearbyMosquesSheet
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.EmeraldSuccess
 import com.example.util.ArabicNormalizer
@@ -112,8 +118,37 @@ fun QiblaAdhkarScreen(
 ) {
     val context = LocalContext.current
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
+    val nearbyMosquesState by viewModel.nearbyMosquesState.collectAsStateWithLifecycle()
     val isArabic = prefs.language == AppLanguage.AR
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var showNearbyMosquesSheet by rememberSaveable { mutableStateOf(false) }
+
+    val mosqueLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        showNearbyMosquesSheet = true
+        viewModel.loadNearbyMosques(radiusMeters = 2000, forceRefreshGps = true)
+    }
+
+    fun openNearestMosques() {
+        val fine = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (fine || coarse) {
+            showNearbyMosquesSheet = true
+            viewModel.loadNearbyMosques(radiusMeters = 2000, forceRefreshGps = true)
+        } else {
+            mosqueLocationLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
 
     val qiblaBearing = remember(prefs.selectedCity) {
         PrayerTimeCalculator.calculateQiblaBearing(
@@ -174,19 +209,7 @@ fun QiblaAdhkarScreen(
                     horizontalArrangement = Arrangement.End
                 ) {
                     Button(
-                        onClick = {
-                            val lat = prefs.selectedCity.latitude
-                            val lon = prefs.selectedCity.longitude
-                            val uri = Uri.parse("geo:$lat,$lon?q=mosque")
-                            val mapIntent = Intent(Intent.ACTION_VIEW, uri)
-                            if (mapIntent.resolveActivity(context.packageManager) != null) {
-                                context.startActivity(mapIntent)
-                            } else {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/mosque/@$lat,$lon,14z"))
-                                )
-                            }
-                        },
+                        onClick = { openNearestMosques() },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -243,11 +266,32 @@ fun QiblaAdhkarScreen(
 
             when (selectedSubTab) {
                 0 -> HisnMuslimTab(viewModel = viewModel, isArabic = isArabic, strings = strings)
-                1 -> QiblaCompassTab(viewModel = viewModel, isArabic = isArabic, strings = strings)
+                1 -> QiblaCompassTab(
+                    viewModel = viewModel,
+                    isArabic = isArabic,
+                    strings = strings,
+                    onNearestMosqueClick = { openNearestMosques() }
+                )
                 2 -> TasbihTab(viewModel = viewModel, isArabic = isArabic, strings = strings)
                 3 -> AllahNamesTab(isArabic = isArabic)
             }
         }
+    }
+
+    if (showNearbyMosquesSheet) {
+        NearbyMosquesSheet(
+            state = nearbyMosquesState,
+            isArabic = isArabic,
+            fallbackLat = prefs.selectedCity.latitude,
+            fallbackLon = prefs.selectedCity.longitude,
+            onSelectRadius = { radius ->
+                viewModel.loadNearbyMosques(radiusMeters = radius, forceRefreshGps = false)
+            },
+            onRefreshGps = { radius ->
+                viewModel.loadNearbyMosques(radiusMeters = radius, forceRefreshGps = true)
+            },
+            onDismiss = { showNearbyMosquesSheet = false }
+        )
     }
 }
 
@@ -470,7 +514,8 @@ private fun HisnMuslimTab(
 private fun QiblaCompassTab(
     viewModel: MainViewModel,
     isArabic: Boolean,
-    strings: UiStrings
+    strings: UiStrings,
+    onNearestMosqueClick: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
@@ -763,19 +808,7 @@ private fun QiblaCompassTab(
                 }
 
                 Button(
-                    onClick = {
-                        val lat = prefs.selectedCity.latitude
-                        val lon = prefs.selectedCity.longitude
-                        val uri = Uri.parse("geo:$lat,$lon?q=mosque")
-                        val mapIntent = Intent(Intent.ACTION_VIEW, uri)
-                        if (mapIntent.resolveActivity(context.packageManager) != null) {
-                            context.startActivity(mapIntent)
-                        } else {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/mosque/@$lat,$lon,14z"))
-                            )
-                        }
-                    },
+                    onClick = onNearestMosqueClick,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Rounded.Mosque, contentDescription = null, modifier = Modifier.size(18.dp))

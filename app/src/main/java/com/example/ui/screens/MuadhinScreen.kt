@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -68,6 +69,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,7 +91,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.notifications.PrayerAlarmScheduler
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.UserPrefsState
 import com.example.data.model.AdhanFormat
@@ -106,6 +113,7 @@ import com.example.data.seed.QuranMetadata
 import com.example.ui.AppTab
 import com.example.ui.MainViewModel
 import com.example.ui.UiStrings
+import com.example.ui.components.NearbyMosquesSheet
 import com.example.ui.components.SectionHeaderPill
 import com.example.ui.theme.AmiriFontFamily
 import com.example.util.PrayerTimeCalculator
@@ -126,13 +134,32 @@ fun MuadhinScreen(
     val isAudioPlaying by viewModel.audioHelper.isPlaying.collectAsStateWithLifecycle()
     val gpsLoading by viewModel.gpsLoading.collectAsStateWithLifecycle()
     val gpsMessage by viewModel.gpsMessage.collectAsStateWithLifecycle()
+    val nearbyMosquesState by viewModel.nearbyMosquesState.collectAsStateWithLifecycle()
 
     // Collapsed by default per user requirement
     var settingsExpanded by rememberSaveable { mutableStateOf(false) }
     var showCitySheet by rememberSaveable { mutableStateOf(false) }
+    var showNearbyMosquesSheet by rememberSaveable { mutableStateOf(false) }
     var citySearchQuery by rememberSaveable { mutableStateOf("") }
 
     val isArabic = prefs.language == AppLanguage.AR
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun checkPostNotificationsGranted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    var notificationsPermGranted by remember { mutableStateOf(checkPostNotificationsGranted()) }
+    var exactAlarmPermGranted by remember {
+        mutableStateOf(PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context))
+    }
+    var promptedNotifOnLaunch by rememberSaveable { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -142,10 +169,44 @@ fun MuadhinScreen(
         if (granted) viewModel.detectGpsLocation()
     }
 
+    val mosqueLocationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        showNearbyMosquesSheet = true
+        viewModel.loadNearbyMosques(radiusMeters = 2000, forceRefreshGps = true)
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        notificationsPermGranted = granted
         viewModel.setNotificationsEnabled(granted)
+        if (granted) viewModel.rescheduleAlarms()
+    }
+
+    // Automatically request Android 13+ POST_NOTIFICATIONS on first launch when prayer notifications are enabled
+    LaunchedEffect(prefs.notificationsEnabled) {
+        notificationsPermGranted = checkPostNotificationsGranted()
+        exactAlarmPermGranted = PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context)
+        if (prefs.notificationsEnabled && !notificationsPermGranted && !promptedNotifOnLaunch &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            promptedNotifOnLaunch = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Refresh permission states and re-schedule exact alarms whenever user returns from Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsPermGranted = checkPostNotificationsGranted()
+                exactAlarmPermGranted = PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context)
+                viewModel.rescheduleAlarms()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -181,20 +242,56 @@ fun MuadhinScreen(
                         )
                     },
                     onNearestMosqueClick = {
-                        val lat = prefs.selectedCity.latitude
-                        val lon = prefs.selectedCity.longitude
-                        val uri = Uri.parse("geo:$lat,$lon?q=mosque")
-                        val mapIntent = Intent(Intent.ACTION_VIEW, uri)
-                        if (mapIntent.resolveActivity(context.packageManager) != null) {
-                            context.startActivity(mapIntent)
+                        val fine = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val coarse = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (fine || coarse) {
+                            showNearbyMosquesSheet = true
+                            viewModel.loadNearbyMosques(radiusMeters = 2000, forceRefreshGps = true)
                         } else {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/mosque/@$lat,$lon,14z"))
+                            mosqueLocationLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
                             )
                         }
                     },
                     onToggleTheme = { viewModel.toggleDarkTheme() }
                 )
+            }
+
+            if (prefs.notificationsEnabled && (!notificationsPermGranted || !exactAlarmPermGranted)) {
+                item {
+                    AlarmPermissionWarningBanner(
+                        needsNotifications = !notificationsPermGranted,
+                        needsExactAlarm = !exactAlarmPermGranted,
+                        isArabic = isArabic,
+                        onGrantNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onOpenNotificationSettings = {
+                            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            context.startActivity(intent)
+                        },
+                        onGrantExactAlarm = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val intent = Intent(
+                                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                context.startActivity(intent)
+                            }
+                        }
+                    )
+                }
             }
 
             // 2. Prayer Times Card (Countdown header, 3x2 Grid, Gear Settings Bar, Astro Footer)
@@ -423,6 +520,22 @@ fun MuadhinScreen(
             }
         }
     }
+
+    if (showNearbyMosquesSheet) {
+        NearbyMosquesSheet(
+            state = nearbyMosquesState,
+            isArabic = isArabic,
+            fallbackLat = prefs.selectedCity.latitude,
+            fallbackLon = prefs.selectedCity.longitude,
+            onSelectRadius = { radius ->
+                viewModel.loadNearbyMosques(radiusMeters = radius, forceRefreshGps = false)
+            },
+            onRefreshGps = { radius ->
+                viewModel.loadNearbyMosques(radiusMeters = radius, forceRefreshGps = true)
+            },
+            onDismiss = { showNearbyMosquesSheet = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -543,6 +656,110 @@ private fun LocationAndDateBar(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AlarmPermissionWarningBanner(
+    needsNotifications: Boolean,
+    needsExactAlarm: Boolean,
+    isArabic: Boolean,
+    onGrantNotifications: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onGrantExactAlarm: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("alarm_permission_warning_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (isArabic) {
+                        "تفعيل تنبيهات الأذان قبل وفي وقت الصلاة"
+                    } else {
+                        "Enable Adhan & Pre-Prayer Permissions"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            Text(
+                text = if (isArabic) {
+                    "لكي يظهر الإشعار ويعمل صوت التنبيه والأذان في موعده على هاتفك حتى عند إغلاق الشاشة، يرجى منح الأذونات المطلوبة:"
+                } else {
+                    "To deliver notifications and play the Adhan voice accurately on time even while the screen is off, allow these permissions:"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (needsNotifications) {
+                    Button(
+                        onClick = onGrantNotifications,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(
+                            text = if (isArabic) "السماح بالإشعارات" else "Allow Notifications",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenNotificationSettings,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(
+                            text = if (isArabic) "إعدادات الإشعارات" else "Notification Settings",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                if (needsExactAlarm) {
+                    Button(
+                        onClick = onGrantExactAlarm,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text(
+                            text = if (isArabic) "تفعيل المنبه الدقيق للأذان" else "Allow Exact Alarms",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }

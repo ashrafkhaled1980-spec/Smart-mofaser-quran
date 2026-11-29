@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.example.MainActivity
 import com.example.data.local.UserPrefsState
 import com.example.data.model.PrayerType
 import com.example.util.PrayerTimeCalculator
@@ -18,34 +19,55 @@ object PrayerAlarmScheduler {
     const val EXTRA_ADHAN_FORMAT = "extra_adhan_format"
     const val EXTRA_LANG = "extra_lang"
 
+    private const val ACTION_PRAYER_ALARM_PREFIX = "com.example.notifications.ACTION_PRAYER_ALARM_"
+    private const val MAX_DAY_SLOTS = 36
+
+    fun canScheduleExactPrayerAlarms(context: Context): Boolean {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+    }
+
     fun scheduleUpcomingAlarms(context: Context, prefs: UserPrefsState) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         cancelAllAlarms(context, alarmManager)
 
         if (!prefs.notificationsEnabled) return
 
         val now = System.currentTimeMillis()
-        val todayResult = PrayerTimeCalculator.calculateForDate(
-            prefs.selectedCity, prefs.calculationMethod, prefs.asrMadhab, now
-        )
-        val tomorrowMillis = now + 24L * 60L * 60L * 1000L
-        val tomorrowResult = PrayerTimeCalculator.calculateForDate(
-            prefs.selectedCity, prefs.calculationMethod, prefs.asrMadhab, tomorrowMillis
-        )
+        val dayMs = 24L * 60L * 60L * 1000L
+        val candidates = (0..2).flatMap { dayOffset ->
+            PrayerTimeCalculator.calculateForDate(
+                prefs.selectedCity,
+                prefs.calculationMethod,
+                prefs.asrMadhab,
+                now + dayOffset * dayMs
+            ).entries
+        }
 
-        val candidates = todayResult.entries + tomorrowResult.entries
+        val canExact = canScheduleExactPrayerAlarms(context)
 
         for ((index, entry) in candidates.withIndex()) {
+            if (index >= MAX_DAY_SLOTS) break
+
             // 1. Pre-prayer alert
             if (prefs.prePrayerMinutes > 0 && prefs.preAlertEnabledPrayers.contains(entry.type)) {
                 val triggerAt = entry.epochMillis - prefs.prePrayerMinutes * 60_000L
                 if (triggerAt > now + 5_000L) {
                     val reqCode = 1000 + index * 2
                     scheduleSingle(
-                        context, alarmManager, reqCode, triggerAt,
-                        entry.type, isPreAlert = true, prefs = prefs
+                        context = context,
+                        alarmManager = alarmManager,
+                        requestCode = reqCode,
+                        triggerAtMillis = triggerAt,
+                        prayer = entry.type,
+                        isPreAlert = true,
+                        prefs = prefs,
+                        canExact = canExact
                     )
-                    // Schedule only next 24h cycle per prayer
                 }
             }
 
@@ -54,8 +76,14 @@ object PrayerAlarmScheduler {
                 if (entry.epochMillis > now + 5_000L) {
                     val reqCode = 2000 + index * 2
                     scheduleSingle(
-                        context, alarmManager, reqCode, entry.epochMillis,
-                        entry.type, isPreAlert = false, prefs = prefs
+                        context = context,
+                        alarmManager = alarmManager,
+                        requestCode = reqCode,
+                        triggerAtMillis = entry.epochMillis,
+                        prayer = entry.type,
+                        isPreAlert = false,
+                        prefs = prefs,
+                        canExact = canExact
                     )
                 }
             }
@@ -69,9 +97,11 @@ object PrayerAlarmScheduler {
         triggerAtMillis: Long,
         prayer: PrayerType,
         isPreAlert: Boolean,
-        prefs: UserPrefsState
+        prefs: UserPrefsState,
+        canExact: Boolean
     ) {
         val intent = Intent(context, PrayerAlarmReceiver::class.java).apply {
+            action = "$ACTION_PRAYER_ALARM_PREFIX$requestCode"
             putExtra(EXTRA_PRAYER_ID, prayer.id)
             putExtra(EXTRA_IS_PRE_ALERT, isPreAlert)
             putExtra(EXTRA_OFFSET_MINUTES, prefs.prePrayerMinutes)
@@ -86,30 +116,43 @@ object PrayerAlarmScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            alarmManager.canScheduleExactAlarms()
-        } else {
-            true
-        }
         if (canExact) {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            // setAlarmClock wakes Doze reliably at exact second & exempts background FGS launch on Android 12+
+            val showIntent = Intent(context, MainActivity::class.java)
+            val showPi = PendingIntent.getActivity(
+                context,
+                requestCode + 5000,
+                showIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(triggerAtMillis, showPi),
+                pi
+            )
         } else {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         }
     }
 
     private fun cancelAllAlarms(context: Context, alarmManager: AlarmManager) {
-        for (i in 0..24) {
+        for (i in 0 until MAX_DAY_SLOTS) {
             for (base in listOf(1000, 2000)) {
-                val intent = Intent(context, PrayerAlarmReceiver::class.java)
-                val pi = PendingIntent.getBroadcast(
-                    context,
-                    base + i * 2,
-                    intent,
-                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-                )
-                if (pi != null) {
-                    alarmManager.cancel(pi)
+                val reqCode = base + i * 2
+                // Cancel both new action-keyed and legacy actionless PendingIntents
+                for (actionName in listOf("$ACTION_PRAYER_ALARM_PREFIX$reqCode", null)) {
+                    val intent = Intent(context, PrayerAlarmReceiver::class.java).apply {
+                        if (actionName != null) action = actionName
+                    }
+                    val pi = PendingIntent.getBroadcast(
+                        context,
+                        reqCode,
+                        intent,
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    if (pi != null) {
+                        alarmManager.cancel(pi)
+                        pi.cancel()
+                    }
                 }
             }
         }

@@ -2,9 +2,15 @@ package com.example.notifications
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.example.MainActivity
 import com.example.R
 import com.example.data.model.AdhanFormat
 import com.example.data.model.MuadhinVoice
@@ -25,6 +31,7 @@ class AdhanForegroundService : Service() {
     private var audioHelper: AudioManagerHelper? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var monitorJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,13 +43,16 @@ class AdhanForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        PrayerAlarmReceiver.ensureChannel(this)
+        PrayerAlarmReceiver.ensureChannels(this)
 
         val stopIntent = Intent(this, AdhanForegroundService::class.java).apply {
             action = ACTION_STOP
         }
         val stopPi = PendingIntent.getService(
             this, 99, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openPi = PendingIntent.getActivity(
+            this, 98, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val prayerId = intent?.getStringExtra(PrayerAlarmScheduler.EXTRA_PRAYER_ID) ?: "fajr"
@@ -60,15 +70,28 @@ class AdhanForegroundService : Service() {
             "اقتربت صلاة ${prayer.nameAr}"
         }
 
-        val notification = NotificationCompat.Builder(this, PrayerAlarmReceiver.CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+        val notification = NotificationCompat.Builder(this, PrayerAlarmReceiver.CHANNEL_SERVICE_ID)
+            .setSmallIcon(R.drawable.ic_stat_mosque)
             .setContentTitle(if (isPreAlert) "تنبيه قبل ${prayer.nameAr}" else "أذان ${prayer.nameAr}")
             .setContentText(if (isPreAlert) preAlertPhrase else voice.nameAr)
+            .setContentIntent(openPi)
             .addAction(0, "إيقاف", stopPi)
             .setOngoing(true)
             .build()
 
-        startForeground(3001, notification)
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, 3001, notification, fgsType)
+
+        val maxDurationMs = when {
+            isPreAlert -> 15_000L
+            format == AdhanFormat.TWO_TAKBIRS -> 25_000L
+            else -> 300_000L
+        }
+        acquireServiceWakeLock(maxDurationMs + 10_000L)
 
         if (audioHelper == null) {
             audioHelper = AudioManagerHelper(this)
@@ -83,29 +106,42 @@ class AdhanForegroundService : Service() {
 
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
-            // Allow MediaPlayer up to 5s to start, then keep service alive until playback ends
-            withTimeoutOrNull(5_000L) {
+            // Allow TTS / MediaPlayer up to 8s to start, then keep service alive until playback ends
+            withTimeoutOrNull(8_000L) {
                 helper.isPlaying.first { it }
-            }
-            val maxDurationMs = when {
-                isPreAlert -> 12_000L
-                format == AdhanFormat.TWO_TAKBIRS -> 22_000L
-                else -> 300_000L
             }
             withTimeoutOrNull(maxDurationMs) {
                 helper.isPlaying.first { !it }
             }
-            delay(300L)
+            delay(350L)
             stopSelf()
         }
 
         return START_NOT_STICKY
     }
 
+    private fun acquireServiceWakeLock(timeoutMs: Long) {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MuadhinMushaf:AdhanServiceLock")
+            }
+            wakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+                wl.acquire(timeoutMs)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
         monitorJob?.cancel()
         serviceScope.cancel()
         audioHelper?.release()
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 

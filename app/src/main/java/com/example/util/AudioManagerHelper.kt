@@ -2,10 +2,14 @@ package com.example.util
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -45,6 +49,8 @@ private data class AdhanAudioSpec(
 class AudioManagerHelper(context: Context) {
 
     private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var mediaPlayer: MediaPlayer? = null
@@ -103,11 +109,13 @@ class AudioManagerHelper(context: Context) {
 
                     override fun onDone(utteranceId: String?) {
                         _isPlaying.value = false
+                        abandonAudioFocus()
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         _isPlaying.value = false
+                        abandonAudioFocus()
                     }
                 })
                 pendingSpeech?.let { pending ->
@@ -116,6 +124,12 @@ class AudioManagerHelper(context: Context) {
                         speakArabic(pending.text, pending.pitch, pending.rate, pending.isAlarm)
                     }
                 }
+            } else {
+                ttsReady = false
+                pendingSpeech = null
+                _isPlaying.value = false
+                abandonAudioFocus()
+                Log.w(TAG, "TextToSpeech init failed with status=$status")
             }
         }
     }
@@ -222,6 +236,7 @@ class AudioManagerHelper(context: Context) {
         val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
 
         chimeJob = scope.launch(Dispatchers.IO) {
+            requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SONIFICATION)
             _isPlaying.value = true
             var handedOffToTts = false
             try {
@@ -241,6 +256,7 @@ class AudioManagerHelper(context: Context) {
             } finally {
                 if (!handedOffToTts) {
                     _isPlaying.value = false
+                    abandonAudioFocus()
                 }
             }
         }
@@ -286,7 +302,7 @@ class AudioManagerHelper(context: Context) {
             format = format,
             isAlarm = isAlarm,
             ttsFallback = {
-                speakArabic(ttsFallbackText, pitch = voice.pitch, rate = voice.rate)
+                speakArabic(ttsFallbackText, pitch = voice.pitch, rate = voice.rate, isAlarm = isAlarm)
             }
         )
     }
@@ -308,7 +324,9 @@ class AudioManagerHelper(context: Context) {
         try {
             _isPlaying.value = true
             val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
+            requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_MUSIC)
             val mp = MediaPlayer().apply {
+                setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -326,6 +344,7 @@ class AudioManagerHelper(context: Context) {
                     twoTakbirJob?.cancel()
                     twoTakbirJob = null
                     _isPlaying.value = false
+                    abandonAudioFocus()
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
                 }
@@ -426,9 +445,11 @@ class AudioManagerHelper(context: Context) {
                 engine.voice = voice
             }
         }
+        val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
+        requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SPEECH)
         engine.setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA)
+                .setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
@@ -445,6 +466,49 @@ class AudioManagerHelper(context: Context) {
         val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "utt_${System.currentTimeMillis()}")
         if (res != TextToSpeech.SUCCESS) {
             _isPlaying.value = false
+            abandonAudioFocus()
+        }
+    }
+
+    private fun requestAudioFocus(usage: Int, contentType: Int) {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(usage)
+                            .setContentType(contentType)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    null,
+                    if (usage == AudioAttributes.USAGE_ALARM) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -463,6 +527,7 @@ class AudioManagerHelper(context: Context) {
         }
         mediaPlayer = null
         tts?.stop()
+        abandonAudioFocus()
         _isPlaying.value = false
     }
 

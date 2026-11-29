@@ -59,6 +59,7 @@ import com.example.ui.screens.MuadhinScreen
 import com.example.ui.screens.MushafScreen
 import com.example.ui.screens.QiblaAdhkarScreen
 import com.example.ui.screens.ScholarChatScreen
+import com.example.notifications.PrayerAlarmReceiver
 import com.example.ui.stringsFor
 import com.example.ui.theme.MuadhinMushafTheme
 import com.example.util.configureAppCheck
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
 
         // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
+        PrayerAlarmReceiver.ensureChannels(this)
 
         enableEdgeToEdge()
         setContent {

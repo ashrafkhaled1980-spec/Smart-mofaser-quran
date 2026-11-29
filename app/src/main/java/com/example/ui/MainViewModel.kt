@@ -1,14 +1,17 @@
 package com.example.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.location.LocationCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.os.CancellationSignal
@@ -35,6 +38,8 @@ import com.example.data.model.ScholarMessage
 import com.example.data.model.StudioAspectRatio
 import com.example.data.model.StudioTheme
 import com.example.data.model.TafsirType
+import com.example.data.network.NearbyMosque
+import com.example.data.network.NearbyMosquesRepository
 import com.example.data.network.OfflineDownloadState
 import com.example.data.network.QuranOfflineSyncRepository
 import com.example.data.seed.CitiesData
@@ -95,6 +100,27 @@ sealed interface StudioAiImageState {
     data class Error(val message: String) : StudioAiImageState
 }
 
+sealed interface NearbyMosquesUiState {
+    data object Idle : NearbyMosquesUiState
+    data object Loading : NearbyMosquesUiState
+    data class Success(
+        val mosques: List<NearbyMosque>,
+        val userLat: Double,
+        val userLon: Double,
+        val usedLiveGps: Boolean,
+        val accuracyMeters: Int?,
+        val radiusMeters: Int
+    ) : NearbyMosquesUiState
+
+    data class Error(
+        val message: String,
+        val userLat: Double,
+        val userLon: Double,
+        val usedLiveGps: Boolean,
+        val radiusMeters: Int
+    ) : NearbyMosquesUiState
+}
+
 enum class AppTab(val route: String) {
     MUADHIN("muadhin"),
     MUSHAF("mushaf"),
@@ -113,6 +139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = UserPreferencesRepository(application)
     private val syncRepo = QuranOfflineSyncRepository(ayahDao)
+    private val nearbyMosquesRepo = NearbyMosquesRepository()
     private val scholarRepo = ScholarAiRepository()
     val audioHelper = AudioManagerHelper(application)
 
@@ -216,6 +243,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _gpsMessage = MutableStateFlow<String?>(null)
     val gpsMessage: StateFlow<String?> = _gpsMessage.asStateFlow()
+
+    private val _nearbyMosquesState = MutableStateFlow<NearbyMosquesUiState>(NearbyMosquesUiState.Idle)
+    val nearbyMosquesState: StateFlow<NearbyMosquesUiState> = _nearbyMosquesState.asStateFlow()
+
+    // Cached last known accurate live GPS coordinates so repeated radius switches are instant
+    private var lastLiveLocation: Location? = null
 
     // Adhkar session counts
     private val _dhikrCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -327,6 +360,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setNotificationsEnabled(enabled) }
     }
 
+    fun rescheduleAlarms() {
+        PrayerAlarmScheduler.scheduleUpcomingAlarms(getApplication(), prefs.value)
+    }
+
     @SuppressLint("MissingPermission")
     fun detectGpsLocation() {
         viewModelScope.launch {
@@ -427,6 +464,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         !lat.isNaN() && !lon.isNaN() && (lat != 0.0 || lon != 0.0) &&
             lat in -90.0..90.0 && lon in -180.0..180.0
 
+    fun loadNearbyMosques(
+        radiusMeters: Int = 2000,
+        forceRefreshGps: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _nearbyMosquesState.value = NearbyMosquesUiState.Loading
+            val app = getApplication<Application>()
+            val isAr = prefs.value.language == AppLanguage.AR
+
+            val liveLoc = acquirePreciseDeviceLocation(app, forceRefresh = forceRefreshGps)
+            val useLive = liveLoc != null
+            val lat = liveLoc?.latitude ?: prefs.value.selectedCity.latitude
+            val lon = liveLoc?.longitude ?: prefs.value.selectedCity.longitude
+            val accMeters = liveLoc?.takeIf { it.hasAccuracy() }?.accuracy?.roundToInt()
+
+            if (liveLoc != null) {
+                lastLiveLocation = liveLoc
+                // Keep selectedCity coordinates accurate for the user's current position
+                val resolved = resolveCityFromCoordinates(liveLoc.latitude, liveLoc.longitude)
+                prefsRepo.setCity(resolved)
+            }
+
+            var effectiveRadius = radiusMeters
+            var result = nearbyMosquesRepo.findNearbyMosques(lat, lon, effectiveRadius)
+            // If tight initial search (<= 2km) returns very few mosques, automatically widen to 5km
+            if (result.isSuccess && result.getOrNull().orEmpty().size < 3 && effectiveRadius < 5000) {
+                effectiveRadius = 5000
+                val widened = nearbyMosquesRepo.findNearbyMosques(lat, lon, effectiveRadius)
+                if (widened.isSuccess) {
+                    result = widened
+                }
+            }
+
+            result.onSuccess { list ->
+                _nearbyMosquesState.value = NearbyMosquesUiState.Success(
+                    mosques = list,
+                    userLat = lat,
+                    userLon = lon,
+                    usedLiveGps = useLive,
+                    accuracyMeters = accMeters,
+                    radiusMeters = effectiveRadius
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "loadNearbyMosques failed", err)
+                _nearbyMosquesState.value = NearbyMosquesUiState.Error(
+                    message = if (isAr) {
+                        "تعذر جلب قائمة المساجد القريبة حالياً — يمكنك فتح البحث مباشرة في خرائط جوجل بالأسفل"
+                    } else {
+                        err.localizedMessage ?: "Unable to fetch nearby mosques right now"
+                    },
+                    userLat = lat,
+                    userLon = lon,
+                    usedLiveGps = useLive,
+                    radiusMeters = effectiveRadius
+                )
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun acquirePreciseDeviceLocation(
+        context: Context,
+        forceRefresh: Boolean
+    ): Location? {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) return null
+
+        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locationEnabled = locationManager?.let { LocationManagerCompat.isLocationEnabled(it) } ?: true
+        if (!locationEnabled) return null
+
+        val cachedFresh = lastLiveLocation?.takeIf {
+            !forceRefresh && (System.currentTimeMillis() - it.time) < 90_000L &&
+                (!it.hasAccuracy() || it.accuracy <= 65f)
+        }
+        if (cachedFresh != null) return cachedFresh
+
+        // Prefer HIGH_ACCURACY first so street-level nearest mosque distance is accurate
+        val client = LocationServices.getFusedLocationProviderClient(context)
+        val highCts = CancellationTokenSource()
+        val fusedHigh = withTimeoutOrNull(4_500L) {
+            awaitTask(client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, highCts.token))
+        }?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+        highCts.cancel()
+
+        val lmFix = if (fusedHigh == null || (fusedHigh.hasAccuracy() && fusedHigh.accuracy > 100f)) {
+            acquireLocationManagerFix(context, locationManager)
+        } else null
+
+        val lastFused = if (fusedHigh == null && lmFix == null) {
+            withTimeoutOrNull(1_200L) { awaitTask(client.lastLocation) }
+                ?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+        } else null
+
+        val candidates = listOfNotNull(fusedHigh, lmFix, lastFused)
+            .filterNot { isRunningOnEmulator() && (isEmulatorDefaultCoordinate(it.latitude, it.longitude) || LocationCompat.isMock(it)) }
+
+        return candidates.minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun acquireFusedLocation(context: Context): Location? {
         val client = LocationServices.getFusedLocationProviderClient(context)
@@ -435,19 +577,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             awaitTask(client.lastLocation)
         }?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
 
+        val highCts = CancellationTokenSource()
+        val highFix = withTimeoutOrNull(4_500L) {
+            awaitTask(client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, highCts.token))
+        }?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
+        highCts.cancel()
+        if (highFix != null) return highFix
+
         val balCts = CancellationTokenSource()
         val balFix = withTimeoutOrNull(3_500L) {
             awaitTask(client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, balCts.token))
         }?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
         balCts.cancel()
-        if (balFix != null) return balFix
-
-        val highCts = CancellationTokenSource()
-        val highFix = withTimeoutOrNull(5_000L) {
-            awaitTask(client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, highCts.token))
-        }?.takeIf { isValidCoordinate(it.latitude, it.longitude) }
-        highCts.cancel()
-        return highFix ?: lastLoc
+        return balFix ?: lastLoc
     }
 
     @SuppressLint("MissingPermission")
