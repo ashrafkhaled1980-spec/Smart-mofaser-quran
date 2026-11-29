@@ -986,7 +986,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val accumulator = StringBuilder()
             try {
-                withTimeout(70_000L) {
+                withTimeout(75_000L) {
                     scholarRepo.streamScholarResponse(trimmed, contextNote).collect { chunk ->
                         accumulator.append(chunk)
                         _streamingReply.value = accumulator.toString()
@@ -1008,7 +1008,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI Scholar request timed out", e)
-                _scholarUiState.value = ScholarUiState.Error("انتهت مهلة الاتصال (70 ثانية). يرجى المحاولة مجدداً.")
+                _scholarUiState.value = ScholarUiState.Error("انتهت مهلة الاتصال (75 ثانية). يرجى المحاولة مجدداً.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
