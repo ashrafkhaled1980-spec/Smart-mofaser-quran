@@ -65,6 +65,9 @@ class AudioManagerHelper(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
+    private val neuralTtsClient = NeuralArabicTtsClient(appContext)
+    @Volatile
+    var speechDiacritizer: (suspend (String) -> String?)? = null
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady = false
@@ -819,15 +822,49 @@ class AudioManagerHelper(context: Context) {
 
     fun speakArabic(
         text: String,
-        pitch: Float = 0.94f,
+        pitch: Float = 0.85f,
         rate: Float = 0.88f,
         isAlarm: Boolean = false,
         onFallbackIfUnavailable: (() -> Unit)? = null
     ) {
-        pendingSpeechJob?.cancel()
-        ttsWatchdogJob?.cancel()
+        stopAll()
         pendingSpeechJob = scope.launch(Dispatchers.Main) {
             _isPlaying.value = true
+            val cleanedText = ArabicSpeechTextHelper.prepareForSpeech(text)
+            if (cleanedText.isEmpty()) {
+                _isPlaying.value = false
+                abandonAudioFocus()
+                return@launch
+            }
+
+            // 1. Check if already cached (before or after diacritization)
+            var speechText = cleanedText
+            val directCache = neuralTtsClient.getCachedAudioFile(speechText)
+            val audioFile: File? = if (directCache != null) {
+                directCache
+            } else {
+                // 2. Improve tashkeel accuracy via optional fast diacritizer if not already vowelled
+                val enhanced = try {
+                    speechDiacritizer?.invoke(cleanedText)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (!enhanced.isNullOrBlank()) {
+                    speechText = ArabicSpeechTextHelper.prepareForSpeech(enhanced)
+                }
+                // 3. Synthesize natural Saudi male human voice (ar-SA-HamedNeural)
+                neuralTtsClient.synthesizeToCacheFile(speechText)
+            }
+
+            if (!isActive) return@launch
+
+            if (audioFile != null && playCachedMp3File(audioFile, isAlarm)) {
+                return@launch
+            }
+
+            // 4. Offline fallback to local Android TTS using the prepared/diacritized text
             if (ttsState == TtsState.INITIALIZING) {
                 withTimeoutOrNull(3_200L) { ttsInitSignal.await() }
             }
@@ -857,17 +894,16 @@ class AudioManagerHelper(context: Context) {
                     .build()
             )
             val effectivePitch = if (hasConfirmedMaleVoice) {
-                pitch.coerceAtMost(0.96f)
+                pitch.coerceIn(0.82f, 0.96f)
             } else {
-                // Shift pitch down into a natural male vocal register if no dedicated male voice pack is installed
-                pitch.coerceAtMost(0.72f)
+                pitch.coerceIn(0.76f, 0.84f)
             }
             engine.setPitch(effectivePitch)
             engine.setSpeechRate(rate)
             activeUtteranceFallback = onFallbackIfUnavailable
             val params = Bundle()
             val uttId = "utt_${System.currentTimeMillis()}"
-            val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+            val res = engine.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, uttId)
             if (res != TextToSpeech.SUCCESS) {
                 activeUtteranceFallback = null
                 if (onFallbackIfUnavailable != null) {
@@ -889,6 +925,47 @@ class AudioManagerHelper(context: Context) {
                     fb?.invoke()
                 }
             }
+        }
+    }
+
+    private fun playCachedMp3File(file: File, isAlarm: Boolean): Boolean {
+        return try {
+            val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
+            requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SPEECH)
+            _isPlaying.value = true
+            val mp = MediaPlayer().apply {
+                setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .setUsage(usage)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { player ->
+                    player.release()
+                    if (mediaPlayer === player) mediaPlayer = null
+                    _isPlaying.value = false
+                    abandonAudioFocus()
+                }
+                setOnErrorListener { player, what, extra ->
+                    Log.w(TAG, "Neural TTS MediaPlayer error ($what/$extra)")
+                    player.release()
+                    if (mediaPlayer === player) mediaPlayer = null
+                    _isPlaying.value = false
+                    abandonAudioFocus()
+                    true
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = mp
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to play neural TTS file ${file.name}: ${e.message}")
+            _isPlaying.value = false
+            abandonAudioFocus()
+            false
         }
     }
 

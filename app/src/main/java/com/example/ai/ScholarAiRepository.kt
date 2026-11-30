@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.example.data.model.StudioAspectRatio
+import com.example.util.ArabicSpeechTextHelper
 import com.example.util.activeAppCheckProviderLabel
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -36,6 +38,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -85,6 +88,90 @@ class ScholarAiRepository {
             modelName = "gemini-3.5-flash-lite",
             systemInstruction = scholarSystemInstruction
         )
+    }
+
+    private val diacritizeModel by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = "gemini-3.5-flash-lite"
+        )
+    }
+
+    private val diacritizedSpeechCache = ConcurrentHashMap<String, String>()
+
+    suspend fun diacritizeForSpeech(cleanedArabic: String, customApiKey: String = ""): String? {
+        val clean = cleanedArabic.trim()
+        if (clean.isEmpty() || ArabicSpeechTextHelper.isMostlyDiacritized(clean)) return clean
+        diacritizedSpeechCache[clean]?.let { return it }
+
+        val prompt = "اضبط النص العربي التالي بالشكل الكامل الدقيق (الحركات والتنوين والشدة والإعراب النحوي الصحيح) " +
+            "لتلاوته صوتياً بلغة عربية فصيحة سليمة. أعد النص المشكول فقط دون أي شرح أو إضافة أو علامات تنصيص:\n$clean"
+
+        val key = customApiKey.trim()
+        val resultText = try {
+            if (key.isNotEmpty()) {
+                withTimeoutOrNull(3_000L) {
+                    generateGeminiRestUnaryWithInstruction(
+                        apiKey = key,
+                        modelId = "gemini-3.5-flash-lite",
+                        prompt = prompt
+                    )
+                }
+            } else {
+                val tokenResult = withTimeoutOrNull(1_200L) {
+                    awaitTask(FirebaseAppCheck.getInstance().getAppCheckToken(false))
+                }
+                if (tokenResult == null || tokenResult.token.isBlank()) {
+                    null
+                } else {
+                    withTimeoutOrNull(2_800L) {
+                        diacritizeModel.generateContent(prompt).text
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Optional speech diacritization skipped: ${e.message}")
+            null
+        }?.trim()
+
+        if (!resultText.isNullOrBlank() &&
+            resultText.length in (clean.length / 2)..(clean.length * 3)
+        ) {
+            diacritizedSpeechCache[clean] = resultText
+            return resultText
+        }
+        return null
+    }
+
+    private suspend fun generateGeminiRestUnaryWithInstruction(
+        apiKey: String,
+        modelId: String,
+        prompt: String
+    ): String = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+        }
+        val req = Request.Builder()
+            .url("$GEMINI_REST_BASE/models/$modelId:generateContent")
+            .header("x-goog-api-key", apiKey)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        restClient.newCall(req).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw mapRestHttpException(resp.code, bodyStr)
+            }
+            extractTextFromGeminiJson(bodyStr)
+        }
     }
 
     suspend fun validateCustomApiKey(apiKey: String): ApiKeyValidationResult {

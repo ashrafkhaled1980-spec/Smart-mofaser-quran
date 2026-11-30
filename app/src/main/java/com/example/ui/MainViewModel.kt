@@ -160,7 +160,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val recitationRepo = RecitationOfflineRepository(application)
     private val nearbyMosquesRepo = NearbyMosquesRepository()
     private val scholarRepo = ScholarAiRepository()
-    val audioHelper = AudioManagerHelper(application)
+    val audioHelper = AudioManagerHelper(application).apply {
+        speechDiacritizer = { text ->
+            val key = prefs.value.customGeminiApiKey.ifBlank {
+                prefsRepo.prefsFlow.first().customGeminiApiKey
+            }
+            scholarRepo.diacritizeForSpeech(text, key)
+        }
+    }
 
     val prefs: StateFlow<UserPrefsState> = prefsRepo.prefsFlow.stateIn(
         viewModelScope,
