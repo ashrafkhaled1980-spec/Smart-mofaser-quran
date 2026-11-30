@@ -75,14 +75,14 @@ class ScholarAiRepository {
 
     private val primaryModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-2.0-flash",
+            modelName = "gemini-3.8-flash",
             systemInstruction = scholarSystemInstruction
         )
     }
 
     private val fastFallbackModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-1.5-flash",
+            modelName = "gemini-3.5-flash-lite",
             systemInstruction = scholarSystemInstruction
         )
     }
@@ -177,7 +177,7 @@ class ScholarAiRepository {
         prompt: String,
         onChunk: suspend (String) -> Unit
     ) {
-        val candidateModels = listOf("gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro")
+        val candidateModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon")
         var lastError: Exception? = null
 
         for (modelId in candidateModels) {
@@ -488,9 +488,9 @@ class ScholarAiRepository {
     ): Bitmap? = withContext(Dispatchers.IO) {
         val candidates = listOf(
             selectedModelId,
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-1.5-pro"
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image"
         ).distinct()
 
         var lastError: Exception? = null

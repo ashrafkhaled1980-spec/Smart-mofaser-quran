@@ -184,9 +184,21 @@ enum class AiImageModelOption(
     val labelAr: String,
     val labelEn: String
 ) {
-    FLASH_IMAGE("gemini-2.0-flash", "Gemini 2.0 Flash — فائق السرعة", "Gemini 2.0 Flash — Ultra Fast"),
-    PRO_IMAGE("gemini-1.5-pro", "Gemini 1.5 Pro — جودة عالية", "Gemini 1.5 Pro — High Quality"),
-    FLASH_LITE("gemini-1.5-flash", "Gemini 1.5 Flash — متوازن وسريع", "Gemini 1.5 Flash — Balanced")
+    FLASH_IMAGE(
+        "gemini-nano-banana-2.1",
+        "Gemini Nano Banana 2.1 — فائق السرعة",
+        "Gemini Nano Banana 2.1 — Ultra Fast"
+    ),
+    PRO_IMAGE(
+        "gemini-3-pro-image",
+        "Gemini 3 Pro Image — جودة عالية",
+        "Gemini 3 Pro Image — High Quality"
+    ),
+    FLASH_LITE(
+        "gemini-3.1-flash-lite-image",
+        "Gemini 3.1 Flash-Lite Image — متوازن وسريع",
+        "Gemini 3.1 Flash-Lite Image — Balanced"
+    )
 }
 
 enum class QuranReciter(

@@ -94,8 +94,8 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             }
 
             val targetChannel = when {
-                isPreAlert -> CHANNEL_PRE_ALERT_ID
                 fgsStarted -> CHANNEL_ALERTS_ID
+                isPreAlert -> CHANNEL_PRE_ALERT_ID
                 else -> CHANNEL_FALLBACK_SOUND_ID
             }
             val notification = NotificationCompat.Builder(context, targetChannel)

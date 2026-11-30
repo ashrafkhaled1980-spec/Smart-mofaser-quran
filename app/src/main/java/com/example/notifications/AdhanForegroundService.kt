@@ -39,9 +39,11 @@ class AdhanForegroundService : Service() {
         if (intent?.action == ACTION_STOP) {
             monitorJob?.cancel()
             audioHelper?.stopAll()
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
+        isRunning = true
 
         PrayerAlarmReceiver.ensureChannels(this)
 
@@ -99,7 +101,7 @@ class AdhanForegroundService : Service() {
         val helper = audioHelper!!
 
         if (isPreAlert) {
-            helper.playPrePrayerChime(prayer.nameAr, isAlarm = true, initialDelayMs = 950L)
+            helper.playPrePrayerChime(prayer.nameAr, isAlarm = true, initialDelayMs = 200L)
         } else {
             helper.playAdhan(voice, format, prayer.nameAr, isAlarm = true)
         }
@@ -135,6 +137,7 @@ class AdhanForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         monitorJob?.cancel()
         serviceScope.cancel()
         audioHelper?.release()
@@ -147,5 +150,8 @@ class AdhanForegroundService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.example.notifications.ACTION_STOP_ADHAN"
+        @Volatile
+        var isRunning: Boolean = false
+            private set
     }
 }

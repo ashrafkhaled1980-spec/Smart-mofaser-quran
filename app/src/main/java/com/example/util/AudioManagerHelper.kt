@@ -283,6 +283,7 @@ class AudioManagerHelper(context: Context) {
         initialDelayMs: Long = 0L
     ) {
         stopAll()
+        val rawRes = prePrayerRawResFor(prayerNameAr)
         chimeJob = scope.launch(Dispatchers.IO) {
             _isPlaying.value = true
             try {
@@ -291,7 +292,7 @@ class AudioManagerHelper(context: Context) {
                 }
                 if (!isActive) return@launch
                 withContext(Dispatchers.Main) {
-                    playRawAudioResource(R.raw.pre_prayer_human)
+                    playRawAudioResource(rawRes, AudioAttributes.CONTENT_TYPE_SPEECH)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Pre-prayer playback error", e)
@@ -301,56 +302,88 @@ class AudioManagerHelper(context: Context) {
         }
     }
 
+    private fun prePrayerRawResFor(prayerNameAr: String?): Int {
+        val name = prayerNameAr?.trim().orEmpty().lowercase(Locale.US)
+        return when {
+            name.contains("فجر") || name.contains("fajr") -> R.raw.pre_prayer_fajr
+            name.contains("شروق") || name.contains("sunrise") -> R.raw.pre_prayer_sunrise
+            name.contains("ظهر") || name.contains("dhuhr") -> R.raw.pre_prayer_dhuhr
+            name.contains("عصر") || name.contains("asr") -> R.raw.pre_prayer_asr
+            name.contains("مغرب") || name.contains("maghrib") -> R.raw.pre_prayer_maghrib
+            name.contains("عشاء") || name.contains("isha") -> R.raw.pre_prayer_isha
+            else -> R.raw.pre_prayer_human
+        }
+    }
+
     fun playMorningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
         stopAll()
-        playRawAudioResource(R.raw.morning_adhkar_human, onCompleted)
+        playRawAudioResource(R.raw.morning_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
     }
 
     fun playEveningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
         stopAll()
-        playRawAudioResource(R.raw.evening_adhkar_human, onCompleted)
+        playRawAudioResource(R.raw.evening_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
     }
 
     fun playDhikrNatural(dhikr: DhikrItem, onCompleted: (() -> Unit)? = null) {
         stopAll()
         when (dhikr.category) {
             DhikrCategory.MORNING -> {
-                playRawAudioResource(R.raw.morning_adhkar_human, onCompleted)
+                playRawAudioResource(R.raw.morning_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
             }
             DhikrCategory.EVENING -> {
-                playRawAudioResource(R.raw.evening_adhkar_human, onCompleted)
+                playRawAudioResource(R.raw.evening_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
             }
             else -> {
-                playRawAudioResource(R.raw.pre_prayer_human, onCompleted)
+                playRawAudioResource(R.raw.pre_prayer_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
             }
         }
     }
 
-    private fun playRawAudioResource(resId: Int, onCompleted: (() -> Unit)? = null) {
+    private fun playRawAudioResource(
+        resId: Int,
+        contentType: Int = AudioAttributes.CONTENT_TYPE_SPEECH,
+        onCompleted: (() -> Unit)? = null
+    ) {
         try {
-            requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_MUSIC)
+            requestAudioFocus(AudioAttributes.USAGE_MEDIA, contentType)
             _isPlaying.value = true
-            val mp = MediaPlayer.create(appContext, resId)
-            if (mp != null) {
-                mediaPlayer = mp
-                mp.setAudioAttributes(
+            val afd = appContext.resources.openRawResourceFd(resId)
+            if (afd == null) {
+                _isPlaying.value = false
+                abandonAudioFocus()
+                return
+            }
+            val mp = MediaPlayer().apply {
+                setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
+                setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setContentType(contentType)
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
-                mp.setOnCompletionListener { player ->
+                afd.use { fd ->
+                    setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+                }
+                setOnCompletionListener { player ->
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
                     _isPlaying.value = false
                     abandonAudioFocus()
                     onCompleted?.invoke()
                 }
-                mp.start()
-            } else {
-                _isPlaying.value = false
-                abandonAudioFocus()
+                setOnErrorListener { player, what, extra ->
+                    Log.w(TAG, "Raw MediaPlayer error ($what/$extra) for resId=$resId")
+                    player.release()
+                    if (mediaPlayer === player) mediaPlayer = null
+                    _isPlaying.value = false
+                    abandonAudioFocus()
+                    true
+                }
+                prepare()
+                start()
             }
+            mediaPlayer = mp
         } catch (e: Exception) {
             Log.w(TAG, "Failed to play raw audio resource $resId", e)
             _isPlaying.value = false

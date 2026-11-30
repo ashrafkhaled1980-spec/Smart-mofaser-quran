@@ -65,6 +65,8 @@ import com.example.ui.theme.MuadhinMushafTheme
 import com.example.util.configureAppCheck
 
 class MainActivity : ComponentActivity() {
+    private var activeViewModel: MainViewModel? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -75,6 +77,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val viewModel: MainViewModel = viewModel()
+            activeViewModel = viewModel
             val prefs by viewModel.prefs.collectAsStateWithLifecycle()
             val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
             val mushafStudyMode by viewModel.mushafStudyMode.collectAsStateWithLifecycle()
@@ -111,12 +114,17 @@ class MainActivity : ComponentActivity() {
             keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
             keyCode == android.view.KeyEvent.KEYCODE_VOLUME_MUTE
         ) {
-            val serviceIntent = android.content.Intent(this, com.example.notifications.AdhanForegroundService::class.java).apply {
-                action = com.example.notifications.AdhanForegroundService.ACTION_STOP
+            if (activeViewModel?.audioHelper?.isPlaying?.value == true) {
+                activeViewModel?.audioHelper?.stopAll()
             }
-            try {
-                startService(serviceIntent)
-            } catch (_: Exception) {
+            if (com.example.notifications.AdhanForegroundService.isRunning) {
+                val serviceIntent = android.content.Intent(this, com.example.notifications.AdhanForegroundService::class.java).apply {
+                    action = com.example.notifications.AdhanForegroundService.ACTION_STOP
+                }
+                try {
+                    startService(serviceIntent)
+                } catch (_: Exception) {
+                }
             }
         }
         return super.onKeyDown(keyCode, event)
