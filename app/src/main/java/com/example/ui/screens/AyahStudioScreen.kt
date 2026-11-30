@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
@@ -45,6 +47,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,6 +74,7 @@ import com.example.data.model.StudioTheme
 import com.example.ui.MainViewModel
 import com.example.ui.StudioAiImageState
 import com.example.ui.UiStrings
+import com.example.ui.components.ApiKeyConfigDialog
 import com.example.util.AyahCardRenderer
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,14 +94,17 @@ fun AyahStudioScreen(
     val selectedAiModel by viewModel.studioAiModel.collectAsStateWithLifecycle()
     val aiImageState by viewModel.studioAiImageState.collectAsStateWithLifecycle()
     val generatedGallery by viewModel.generatedArtGallery.collectAsStateWithLifecycle()
+    val apiKeySaveState by viewModel.apiKeySaveState.collectAsStateWithLifecycle()
 
     val isArabic = prefs.language == AppLanguage.AR
+    val hasCustomKey = prefs.customGeminiApiKey.isNotBlank()
     var fontSizeSp by rememberSaveable { mutableFloatStateOf(24f) }
     var goldAccent by rememberSaveable { mutableStateOf(true) }
     var includeTafsir by rememberSaveable { mutableStateOf(true) }
     var customArtPrompt by rememberSaveable { mutableStateOf("") }
     var showModelMenu by remember { mutableStateOf(false) }
     var exportMessage by remember { mutableStateOf<String?>(null) }
+    var showApiKeyDialog by remember { mutableStateOf(false) }
 
     val previewBitmap: Bitmap = remember(
         ayahText, surahBadge, tafsirSnippet, theme, ratio, fontSizeSp, goldAccent, includeTafsir
@@ -142,14 +149,54 @@ fun AyahStudioScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Model Selector Label & Dropdown
+                    // Model Selector Label & API Key Trigger
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = strings.aiModelLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.aiModelLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.resetApiKeySaveState()
+                                    showApiKeyDialog = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasCustomKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("studio_api_key_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Key,
+                                    contentDescription = if (isArabic) "إعداد مفتاح API" else "Configure API Key",
+                                    tint = if (hasCustomKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = when {
+                                        hasCustomKey && isArabic -> "API مفعّل"
+                                        hasCustomKey -> "API Active"
+                                        isArabic -> "مفتاح API"
+                                        else -> "API Key"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (hasCustomKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                         Box {
                             Surface(
                                 color = MaterialTheme.colorScheme.background,
@@ -295,12 +342,30 @@ fun AyahStudioScreen(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = (aiImageState as StudioAiImageState.Error).message,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(10.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = (aiImageState as StudioAiImageState.Error).message,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                TextButton(
+                                    onClick = {
+                                        viewModel.resetApiKeySaveState()
+                                        showApiKeyDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isArabic) "إدخال / تعديل مفتاح Gemini API" else "Enter / Edit Gemini API Key",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -548,5 +613,19 @@ fun AyahStudioScreen(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showApiKeyDialog) {
+        ApiKeyConfigDialog(
+            currentKey = prefs.customGeminiApiKey,
+            saveState = apiKeySaveState,
+            isArabic = isArabic,
+            onSave = { viewModel.saveCustomGeminiApiKey(it) },
+            onClear = { viewModel.clearCustomGeminiApiKey() },
+            onDismiss = {
+                viewModel.resetApiKeySaveState()
+                showApiKeyDialog = false
+            }
+        )
     }
 }

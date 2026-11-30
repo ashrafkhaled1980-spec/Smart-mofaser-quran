@@ -43,7 +43,8 @@ data class UserPrefsState(
     val completedJuz: Set<Int> = emptySet(),
     val tasbihTotalCount: Long = 0L,
     val tasbihCycleTarget: Int = 33,
-    val tasbihSelectedPresetIndex: Int = 0
+    val tasbihSelectedPresetIndex: Int = 0,
+    val customGeminiApiKey: String = ""
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -74,6 +75,7 @@ class UserPreferencesRepository(private val context: Context) {
         val TASBIH_TOTAL = stringPreferencesKey("tasbih_total")
         val TASBIH_CYCLE = intPreferencesKey("tasbih_cycle")
         val TASBIH_PRESET = intPreferencesKey("tasbih_preset")
+        val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.dataStore.data.map { prefs ->
@@ -123,7 +125,8 @@ class UserPreferencesRepository(private val context: Context) {
             completedJuz = juzSet,
             tasbihTotalCount = prefs[Keys.TASBIH_TOTAL]?.toLongOrNull() ?: 0L,
             tasbihCycleTarget = prefs[Keys.TASBIH_CYCLE] ?: 33,
-            tasbihSelectedPresetIndex = prefs[Keys.TASBIH_PRESET] ?: 0
+            tasbihSelectedPresetIndex = prefs[Keys.TASBIH_PRESET] ?: 0,
+            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty()
         )
     }
 
@@ -212,5 +215,16 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setTasbihPreset(index: Int) {
         context.dataStore.edit { it[Keys.TASBIH_PRESET] = index }
+    }
+
+    suspend fun setCustomGeminiApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        context.dataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.CUSTOM_GEMINI_API_KEY)
+            } else {
+                prefs[Keys.CUSTOM_GEMINI_API_KEY] = clean
+            }
+        }
     }
 }

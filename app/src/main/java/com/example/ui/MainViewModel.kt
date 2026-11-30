@@ -17,6 +17,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.core.os.CancellationSignal
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.ApiKeyValidationResult
 import com.example.ai.ScholarAiRepository
 import com.example.data.local.AppDatabase
 import com.example.data.local.AyahEntity
@@ -66,6 +67,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -98,6 +100,13 @@ sealed interface StudioAiImageState {
     data object Idle : StudioAiImageState
     data object Loading : StudioAiImageState
     data class Error(val message: String) : StudioAiImageState
+}
+
+sealed interface ApiKeySaveState {
+    data object Idle : ApiKeySaveState
+    data object Validating : ApiKeySaveState
+    data class Saved(val message: String) : ApiKeySaveState
+    data class Error(val message: String) : ApiKeySaveState
 }
 
 sealed interface NearbyMosquesUiState {
@@ -238,6 +247,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _studioAiImageState = MutableStateFlow<StudioAiImageState>(StudioAiImageState.Idle)
     val studioAiImageState: StateFlow<StudioAiImageState> = _studioAiImageState.asStateFlow()
+
+    private val _apiKeySaveState = MutableStateFlow<ApiKeySaveState>(ApiKeySaveState.Idle)
+    val apiKeySaveState: StateFlow<ApiKeySaveState> = _apiKeySaveState.asStateFlow()
 
     private val _generatedArtGallery = MutableStateFlow<List<Bitmap>>(emptyList())
     val generatedArtGallery: StateFlow<List<Bitmap>> = _generatedArtGallery.asStateFlow()
@@ -881,8 +893,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _studioAiImageState.value = StudioAiImageState.Loading
             try {
+                val apiKey = prefs.value.customGeminiApiKey.ifBlank {
+                    prefsRepo.prefsFlow.first().customGeminiApiKey
+                }
                 val bmp = withTimeout(60_000L) {
-                    scholarRepo.generateStudioArt(_studioAiModel.value.modelId, prompt, _studioRatio.value)
+                    scholarRepo.generateStudioArt(
+                        modelId = _studioAiModel.value.modelId,
+                        promptText = prompt,
+                        ratio = _studioRatio.value,
+                        customApiKey = apiKey
+                    )
                 }
                 if (bmp != null) {
                     _generatedArtGallery.value = listOf(bmp) + _generatedArtGallery.value
@@ -986,8 +1006,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val accumulator = StringBuilder()
             try {
+                val apiKey = prefs.value.customGeminiApiKey.ifBlank {
+                    prefsRepo.prefsFlow.first().customGeminiApiKey
+                }
                 withTimeout(75_000L) {
-                    scholarRepo.streamScholarResponse(trimmed, contextNote).collect { chunk ->
+                    scholarRepo.streamScholarResponse(
+                        userPrompt = trimmed,
+                        ayahContext = contextNote,
+                        customApiKey = apiKey
+                    ).collect { chunk ->
                         accumulator.append(chunk)
                         _streamingReply.value = accumulator.toString()
                     }
@@ -1027,6 +1054,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             chatDao.clearAll()
             _scholarUiState.value = ScholarUiState.Idle
         }
+    }
+
+    fun saveCustomGeminiApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.isEmpty()) {
+            clearCustomGeminiApiKey()
+            return
+        }
+        viewModelScope.launch {
+            _apiKeySaveState.value = ApiKeySaveState.Validating
+            when (val res = scholarRepo.validateCustomApiKey(clean)) {
+                is ApiKeyValidationResult.Valid -> {
+                    prefsRepo.setCustomGeminiApiKey(clean)
+                    _scholarUiState.value = ScholarUiState.Idle
+                    _studioAiImageState.value = StudioAiImageState.Idle
+                    _apiKeySaveState.value = ApiKeySaveState.Saved("تم التحقق من المفتاح وحفظه بنجاح.")
+                }
+                is ApiKeyValidationResult.SavedOffline -> {
+                    prefsRepo.setCustomGeminiApiKey(clean)
+                    _scholarUiState.value = ScholarUiState.Idle
+                    _studioAiImageState.value = StudioAiImageState.Idle
+                    _apiKeySaveState.value = ApiKeySaveState.Saved("تم حفظ المفتاح على جهازك بنجاح.")
+                }
+                is ApiKeyValidationResult.Invalid -> {
+                    _apiKeySaveState.value = ApiKeySaveState.Error(res.message)
+                }
+            }
+        }
+    }
+
+    fun clearCustomGeminiApiKey() {
+        viewModelScope.launch {
+            prefsRepo.setCustomGeminiApiKey("")
+            _apiKeySaveState.value = ApiKeySaveState.Saved("تم مسح المفتاح والعودة للوضع الافتراضي.")
+        }
+    }
+
+    fun resetApiKeySaveState() {
+        _apiKeySaveState.value = ApiKeySaveState.Idle
     }
 
     override fun onCleared() {

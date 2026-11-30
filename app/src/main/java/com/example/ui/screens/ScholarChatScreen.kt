@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -47,9 +49,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +77,7 @@ import com.example.data.model.AppLanguage
 import com.example.ui.MainViewModel
 import com.example.ui.ScholarUiState
 import com.example.ui.UiStrings
+import com.example.ui.components.ApiKeyConfigDialog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -88,11 +93,14 @@ fun ScholarChatScreen(
     val streamingReply by viewModel.streamingReply.collectAsStateWithLifecycle()
     val uiState by viewModel.scholarUiState.collectAsStateWithLifecycle()
     val ayahContext by viewModel.scholarAyahContext.collectAsStateWithLifecycle()
+    val apiKeySaveState by viewModel.apiKeySaveState.collectAsStateWithLifecycle()
 
     val isArabic = prefs.language == AppLanguage.AR
+    val hasCustomKey = prefs.customGeminiApiKey.isNotBlank()
     var inputText by rememberSaveable { mutableStateOf("") }
     var isListening by remember { mutableStateOf(false) }
     var voiceError by remember { mutableStateOf<String?>(null) }
+    var showApiKeyDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
@@ -210,9 +218,51 @@ fun ScholarChatScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                if (messages.isNotEmpty()) {
-                    IconButton(onClick = { viewModel.clearScholarChat() }) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear chat")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.resetApiKeySaveState()
+                            showApiKeyDialog = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasCustomKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("scholar_api_key_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Key,
+                            contentDescription = if (isArabic) "إعداد مفتاح API" else "Configure API Key",
+                            tint = if (hasCustomKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = when {
+                                hasCustomKey && isArabic -> "API مفعّل"
+                                hasCustomKey -> "API Active"
+                                isArabic -> "مفتاح API"
+                                else -> "API Key"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasCustomKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (messages.isNotEmpty()) {
+                        IconButton(
+                            onClick = { viewModel.clearScholarChat() },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear chat")
+                        }
                     }
                 }
             }
@@ -350,12 +400,31 @@ fun ScholarChatScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = (uiState as ScholarUiState.Error).message,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = (uiState as ScholarUiState.Error).message,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        TextButton(
+                            onClick = {
+                                viewModel.resetApiKeySaveState()
+                                showApiKeyDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("error_open_api_key_button")
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isArabic) "إدخال / تعديل مفتاح Gemini API" else "Enter / Edit Gemini API Key",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
 
@@ -448,5 +517,19 @@ fun ScholarChatScreen(
                 }
             }
         }
+    }
+
+    if (showApiKeyDialog) {
+        ApiKeyConfigDialog(
+            currentKey = prefs.customGeminiApiKey,
+            saveState = apiKeySaveState,
+            isArabic = isArabic,
+            onSave = { viewModel.saveCustomGeminiApiKey(it) },
+            onClear = { viewModel.clearCustomGeminiApiKey() },
+            onDismiss = {
+                viewModel.resetApiKeySaveState()
+                showApiKeyDialog = false
+            }
+        )
     }
 }
