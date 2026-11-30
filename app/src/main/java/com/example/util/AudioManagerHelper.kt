@@ -60,6 +60,15 @@ private enum class TtsState {
     FAILED
 }
 
+enum class AudioPlaybackKind {
+    NONE,
+    ADHAN,
+    PRE_PRAYER_ALERT,
+    QURAN_RECITATION,
+    TAFSIR_OR_SPEECH,
+    ADHKAR
+}
+
 class AudioManagerHelper(context: Context) {
 
     private val appContext = context.applicationContext
@@ -102,6 +111,12 @@ class AudioManagerHelper(context: Context) {
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _currentPlaybackKind = MutableStateFlow(AudioPlaybackKind.NONE)
+    val currentPlaybackKind: StateFlow<AudioPlaybackKind> = _currentPlaybackKind.asStateFlow()
+
+    fun isAdhanPlaying(): Boolean =
+        _isPlaying.value && _currentPlaybackKind.value == AudioPlaybackKind.ADHAN
 
     private val _currentlyPlayingAyah = MutableStateFlow<Pair<Int, Int>?>(null)
     val currentlyPlayingAyah: StateFlow<Pair<Int, Int>?> = _currentlyPlayingAyah.asStateFlow()
@@ -147,8 +162,7 @@ class AudioManagerHelper(context: Context) {
                                 ttsWatchdogJob?.cancel()
                                 ttsWatchdogJob = null
                                 activeUtteranceFallback = null
-                                _isPlaying.value = false
-                                abandonAudioFocus()
+                                markPlaybackStopped()
                             }
 
                             @Deprecated("Deprecated in Java")
@@ -160,8 +174,7 @@ class AudioManagerHelper(context: Context) {
                                 if (fallback != null) {
                                     scope.launch(Dispatchers.Main) { fallback() }
                                 } else {
-                                    _isPlaying.value = false
-                                    abandonAudioFocus()
+                                    markPlaybackStopped()
                                 }
                             }
                         })
@@ -288,6 +301,7 @@ class AudioManagerHelper(context: Context) {
         stopAll()
         val rawRes = prePrayerRawResFor(prayerNameAr)
         chimeJob = scope.launch(Dispatchers.IO) {
+            _currentPlaybackKind.value = AudioPlaybackKind.PRE_PRAYER_ALERT
             _isPlaying.value = true
             try {
                 if (initialDelayMs > 0L) {
@@ -295,12 +309,15 @@ class AudioManagerHelper(context: Context) {
                 }
                 if (!isActive) return@launch
                 withContext(Dispatchers.Main) {
-                    playRawAudioResource(rawRes, AudioAttributes.CONTENT_TYPE_SPEECH)
+                    playRawAudioResource(
+                        resId = rawRes,
+                        contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                        playbackKind = AudioPlaybackKind.PRE_PRAYER_ALERT
+                    )
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Pre-prayer playback error", e)
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
             }
         }
     }
@@ -320,25 +337,50 @@ class AudioManagerHelper(context: Context) {
 
     fun playMorningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
         stopAll()
-        playRawAudioResource(R.raw.morning_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
+        playRawAudioResource(
+            resId = R.raw.morning_adhkar_human,
+            contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+            playbackKind = AudioPlaybackKind.ADHKAR,
+            onCompleted = onCompleted
+        )
     }
 
     fun playEveningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
         stopAll()
-        playRawAudioResource(R.raw.evening_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
+        playRawAudioResource(
+            resId = R.raw.evening_adhkar_human,
+            contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+            playbackKind = AudioPlaybackKind.ADHKAR,
+            onCompleted = onCompleted
+        )
     }
 
     fun playDhikrNatural(dhikr: DhikrItem, onCompleted: (() -> Unit)? = null) {
         stopAll()
         when (dhikr.category) {
             DhikrCategory.MORNING -> {
-                playRawAudioResource(R.raw.morning_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
+                playRawAudioResource(
+                    resId = R.raw.morning_adhkar_human,
+                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                    playbackKind = AudioPlaybackKind.ADHKAR,
+                    onCompleted = onCompleted
+                )
             }
             DhikrCategory.EVENING -> {
-                playRawAudioResource(R.raw.evening_adhkar_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
+                playRawAudioResource(
+                    resId = R.raw.evening_adhkar_human,
+                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                    playbackKind = AudioPlaybackKind.ADHKAR,
+                    onCompleted = onCompleted
+                )
             }
             else -> {
-                playRawAudioResource(R.raw.pre_prayer_human, AudioAttributes.CONTENT_TYPE_SPEECH, onCompleted)
+                playRawAudioResource(
+                    resId = R.raw.pre_prayer_human,
+                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                    playbackKind = AudioPlaybackKind.ADHKAR,
+                    onCompleted = onCompleted
+                )
             }
         }
     }
@@ -346,15 +388,16 @@ class AudioManagerHelper(context: Context) {
     private fun playRawAudioResource(
         resId: Int,
         contentType: Int = AudioAttributes.CONTENT_TYPE_SPEECH,
+        playbackKind: AudioPlaybackKind = AudioPlaybackKind.ADHKAR,
         onCompleted: (() -> Unit)? = null
     ) {
         try {
             requestAudioFocus(AudioAttributes.USAGE_MEDIA, contentType)
+            _currentPlaybackKind.value = playbackKind
             _isPlaying.value = true
             val afd = appContext.resources.openRawResourceFd(resId)
             if (afd == null) {
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
                 return
             }
             val mp = MediaPlayer().apply {
@@ -371,16 +414,14 @@ class AudioManagerHelper(context: Context) {
                 setOnCompletionListener { player ->
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                     onCompleted?.invoke()
                 }
                 setOnErrorListener { player, what, extra ->
                     Log.w(TAG, "Raw MediaPlayer error ($what/$extra) for resId=$resId")
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                     true
                 }
                 prepare()
@@ -389,8 +430,7 @@ class AudioManagerHelper(context: Context) {
             mediaPlayer = mp
         } catch (e: Exception) {
             Log.w(TAG, "Failed to play raw audio resource $resId", e)
-            _isPlaying.value = false
-            abandonAudioFocus()
+            markPlaybackStopped()
         }
     }
 
@@ -401,6 +441,7 @@ class AudioManagerHelper(context: Context) {
         isAlarm: Boolean = false
     ) {
         stopAll()
+        _currentPlaybackKind.value = AudioPlaybackKind.ADHAN
         val spec = adhanSpecFor(voice)
         val isFajr = prayerNameAr == "الفجر"
         val primaryUrl = if (isFajr) spec.fajrUrl else spec.regularUrl
@@ -439,12 +480,12 @@ class AudioManagerHelper(context: Context) {
                     pitch = voice.pitch,
                     rate = voice.rate,
                     isAlarm = isAlarm,
+                    playbackKind = AudioPlaybackKind.ADHAN,
                     onFallbackIfUnavailable = {
                         if (isAlarm) {
                             playSystemAlarmToneFallback()
                         } else {
-                            _isPlaying.value = false
-                            abandonAudioFocus()
+                            markPlaybackStopped()
                         }
                     }
                 )
@@ -471,6 +512,7 @@ class AudioManagerHelper(context: Context) {
         val source = sources[index]
         val isLocalFile = !source.startsWith("http")
         try {
+            _currentPlaybackKind.value = AudioPlaybackKind.ADHAN
             _isPlaying.value = true
             val usage = AudioAttributes.USAGE_MEDIA
             requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -496,8 +538,7 @@ class AudioManagerHelper(context: Context) {
                     prepareTimeoutJob = null
                     twoTakbirJob?.cancel()
                     twoTakbirJob = null
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
                 }
@@ -545,6 +586,7 @@ class AudioManagerHelper(context: Context) {
     private fun playSystemAlarmToneFallback() {
         alarmFallbackJob?.cancel()
         alarmFallbackJob = scope.launch(Dispatchers.Main) {
+            _currentPlaybackKind.value = AudioPlaybackKind.ADHAN
             _isPlaying.value = true
             requestAudioFocus(AudioAttributes.USAGE_ALARM, AudioAttributes.CONTENT_TYPE_SONIFICATION)
 
@@ -577,8 +619,7 @@ class AudioManagerHelper(context: Context) {
                         }
                         fallbackRingtonePlayer = null
                     }
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                     return@launch
                 } catch (e: Exception) {
                     Log.w(TAG, "System alarm ringtone fallback failed: ${e.message}")
@@ -595,8 +636,7 @@ class AudioManagerHelper(context: Context) {
                     delay(260)
                 }
             } finally {
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
             }
         }
     }
@@ -649,13 +689,11 @@ class AudioManagerHelper(context: Context) {
             onStreamedOnline = onStreamedOnline,
             onCompleted = {
                 _currentlyPlayingAyah.value = null
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
             },
             onError = { msg ->
                 _currentlyPlayingAyah.value = null
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
                 onPlaybackError?.invoke(msg)
             }
         )
@@ -677,8 +715,7 @@ class AudioManagerHelper(context: Context) {
             if (gen != sequenceGeneration) return
             if (index >= items.size) {
                 _currentlyPlayingAyah.value = null
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
                 onAllCompleted()
                 return
             }
@@ -700,8 +737,7 @@ class AudioManagerHelper(context: Context) {
                 onError = { msg ->
                     if (gen == sequenceGeneration) {
                         _currentlyPlayingAyah.value = null
-                        _isPlaying.value = false
-                        abandonAudioFocus()
+                        markPlaybackStopped()
                         onError(msg)
                     }
                 }
@@ -724,7 +760,7 @@ class AudioManagerHelper(context: Context) {
     ) {
         val hasLocal = localFile != null && localFile.exists() && localFile.length() > 512L
         val sources = if (hasLocal) {
-            listOf(localFile!!.absolutePath)
+            listOf(localFile.absolutePath)
         } else {
             reciter.ayahCandidateUrls(surah, ayah)
         }
@@ -755,8 +791,7 @@ class AudioManagerHelper(context: Context) {
     ) {
         if (index >= sources.size) {
             _currentlyPlayingAyah.value = null
-            _isPlaying.value = false
-            abandonAudioFocus()
+            markPlaybackStopped()
             onError("تعذر تشغيل تلاوة الآية ($ayah) للقارئ ${reciter.nameAr}. قم بالتحميل للاستماع بدون إنترنت.")
             return
         }
@@ -764,6 +799,7 @@ class AudioManagerHelper(context: Context) {
         val source = sources[index]
         try {
             requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
+            _currentPlaybackKind.value = AudioPlaybackKind.QURAN_RECITATION
             _isPlaying.value = true
             _currentlyPlayingAyah.value = surah to ayah
             val mp = MediaPlayer().apply {
@@ -825,15 +861,16 @@ class AudioManagerHelper(context: Context) {
         pitch: Float = 0.85f,
         rate: Float = 0.88f,
         isAlarm: Boolean = false,
+        playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH,
         onFallbackIfUnavailable: (() -> Unit)? = null
     ) {
         stopAll()
         pendingSpeechJob = scope.launch(Dispatchers.Main) {
+            _currentPlaybackKind.value = playbackKind
             _isPlaying.value = true
             val cleanedText = ArabicSpeechTextHelper.prepareForSpeech(text)
             if (cleanedText.isEmpty()) {
-                _isPlaying.value = false
-                abandonAudioFocus()
+                markPlaybackStopped()
                 return@launch
             }
 
@@ -860,7 +897,7 @@ class AudioManagerHelper(context: Context) {
 
             if (!isActive) return@launch
 
-            if (audioFile != null && playCachedMp3File(audioFile, isAlarm)) {
+            if (audioFile != null && playCachedMp3File(audioFile, isAlarm, playbackKind)) {
                 return@launch
             }
 
@@ -874,8 +911,7 @@ class AudioManagerHelper(context: Context) {
                 if (onFallbackIfUnavailable != null) {
                     onFallbackIfUnavailable()
                 } else {
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                 }
                 return@launch
             }
@@ -909,8 +945,7 @@ class AudioManagerHelper(context: Context) {
                 if (onFallbackIfUnavailable != null) {
                     onFallbackIfUnavailable()
                 } else {
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                 }
                 return@launch
             }
@@ -928,10 +963,15 @@ class AudioManagerHelper(context: Context) {
         }
     }
 
-    private fun playCachedMp3File(file: File, isAlarm: Boolean): Boolean {
+    private fun playCachedMp3File(
+        file: File,
+        isAlarm: Boolean,
+        playbackKind: AudioPlaybackKind
+    ): Boolean {
         return try {
             val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
             requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SPEECH)
+            _currentPlaybackKind.value = playbackKind
             _isPlaying.value = true
             val mp = MediaPlayer().apply {
                 setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
@@ -945,15 +985,13 @@ class AudioManagerHelper(context: Context) {
                 setOnCompletionListener { player ->
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                 }
                 setOnErrorListener { player, what, extra ->
                     Log.w(TAG, "Neural TTS MediaPlayer error ($what/$extra)")
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
-                    _isPlaying.value = false
-                    abandonAudioFocus()
+                    markPlaybackStopped()
                     true
                 }
                 prepare()
@@ -963,8 +1001,7 @@ class AudioManagerHelper(context: Context) {
             true
         } catch (e: Exception) {
             Log.w(TAG, "Failed to play neural TTS file ${file.name}: ${e.message}")
-            _isPlaying.value = false
-            abandonAudioFocus()
+            markPlaybackStopped()
             false
         }
     }
@@ -1046,9 +1083,14 @@ class AudioManagerHelper(context: Context) {
             tts?.stop()
         } catch (_: Exception) {
         }
-        abandonAudioFocus()
         _currentlyPlayingAyah.value = null
+        markPlaybackStopped()
+    }
+
+    private fun markPlaybackStopped() {
         _isPlaying.value = false
+        _currentPlaybackKind.value = AudioPlaybackKind.NONE
+        abandonAudioFocus()
     }
 
     fun release() {

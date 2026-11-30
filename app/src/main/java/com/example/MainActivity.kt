@@ -66,6 +66,7 @@ import com.example.util.configureAppCheck
 
 class MainActivity : ComponentActivity() {
     private var activeViewModel: MainViewModel? = null
+    private var screenOffReceiver: android.content.BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +74,8 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
         PrayerAlarmReceiver.ensureChannels(this)
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        registerAdhanScreenOffReceiver()
 
         enableEdgeToEdge()
         setContent {
@@ -103,6 +106,56 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        screenOffReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+        screenOffReceiver = null
+        super.onDestroy()
+    }
+
+    private fun registerAdhanScreenOffReceiver() {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == android.content.Intent.ACTION_SCREEN_OFF) {
+                    stopActiveAdhanOnly()
+                }
+            }
+        }
+        screenOffReceiver = receiver
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            receiver,
+            android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF),
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+        )
+    }
+
+    private fun stopActiveAdhanOnly(): Boolean {
+        var stopped = false
+        if (activeViewModel?.audioHelper?.isAdhanPlaying() == true) {
+            activeViewModel?.audioHelper?.stopAll()
+            stopped = true
+        }
+        if (com.example.notifications.AdhanForegroundService.isAdhanActive) {
+            val serviceIntent = android.content.Intent(
+                this,
+                com.example.notifications.AdhanForegroundService::class.java
+            ).apply {
+                action = com.example.notifications.AdhanForegroundService.ACTION_STOP
+            }
+            try {
+                startService(serviceIntent)
+            } catch (_: Exception) {
+            }
+            stopped = true
+        }
+        return stopped
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -114,17 +167,9 @@ class MainActivity : ComponentActivity() {
             keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
             keyCode == android.view.KeyEvent.KEYCODE_VOLUME_MUTE
         ) {
-            if (activeViewModel?.audioHelper?.isPlaying?.value == true) {
-                activeViewModel?.audioHelper?.stopAll()
-            }
-            if (com.example.notifications.AdhanForegroundService.isRunning) {
-                val serviceIntent = android.content.Intent(this, com.example.notifications.AdhanForegroundService::class.java).apply {
-                    action = com.example.notifications.AdhanForegroundService.ACTION_STOP
-                }
-                try {
-                    startService(serviceIntent)
-                } catch (_: Exception) {
-                }
+            // Only silence Adhan with hardware volume keys; never interrupt Quran recitation or Tafsir audio
+            if (stopActiveAdhanOnly()) {
+                return true
             }
         }
         return super.onKeyDown(keyCode, event)

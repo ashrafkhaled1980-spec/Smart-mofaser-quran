@@ -2,14 +2,19 @@ package com.example.notifications
 
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.model.AdhanFormat
@@ -32,15 +37,19 @@ class AdhanForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var monitorJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var hardwareButtonReceiver: BroadcastReceiver? = null
+    private var adhanStartedElapsedMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        registerHardwareSilenceReceiver()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            monitorJob?.cancel()
-            audioHelper?.stopAll()
-            isRunning = false
-            stopSelf()
+            stopAdhanAndService()
             return START_NOT_STICKY
         }
         isRunning = true
@@ -61,6 +70,9 @@ class AdhanForegroundService : Service() {
         val isPreAlert = intent?.getBooleanExtra(PrayerAlarmScheduler.EXTRA_IS_PRE_ALERT, false) ?: false
         val voiceId = intent?.getStringExtra(PrayerAlarmScheduler.EXTRA_MUADHIN_VOICE) ?: "makkah"
         val formatId = intent?.getStringExtra(PrayerAlarmScheduler.EXTRA_ADHAN_FORMAT) ?: "full"
+
+        isAdhanActive = !isPreAlert
+        adhanStartedElapsedMs = SystemClock.elapsedRealtime()
 
         val prayer = PrayerType.entries.find { it.id == prayerId } ?: PrayerType.FAJR
         val voice = MuadhinVoice.entries.find { it.id == voiceId } ?: MuadhinVoice.MAKKAH
@@ -116,10 +128,46 @@ class AdhanForegroundService : Service() {
                 helper.isPlaying.first { !it }
             }
             delay(350L)
+            isAdhanActive = false
+            isRunning = false
             stopSelf()
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun stopAdhanAndService() {
+        monitorJob?.cancel()
+        audioHelper?.stopAll()
+        isAdhanActive = false
+        isRunning = false
+        stopSelf()
+    }
+
+    private fun registerHardwareSilenceReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (!isAdhanActive) return
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        stopAdhanAndService()
+                    }
+                    "android.media.VOLUME_CHANGED_ACTION" -> {
+                        val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                        val elapsed = SystemClock.elapsedRealtime() - adhanStartedElapsedMs
+                        if (elapsed > 700L && (streamType == AudioManager.STREAM_MUSIC || streamType == AudioManager.STREAM_ALARM)) {
+                            stopAdhanAndService()
+                        }
+                    }
+                }
+            }
+        }
+        hardwareButtonReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction("android.media.VOLUME_CHANGED_ACTION")
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
     }
 
     private fun acquireServiceWakeLock(timeoutMs: Long) {
@@ -137,7 +185,15 @@ class AdhanForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isAdhanActive = false
         isRunning = false
+        hardwareButtonReceiver?.let { receiver ->
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+        hardwareButtonReceiver = null
         monitorJob?.cancel()
         serviceScope.cancel()
         audioHelper?.release()
@@ -152,6 +208,10 @@ class AdhanForegroundService : Service() {
         const val ACTION_STOP = "com.example.notifications.ACTION_STOP_ADHAN"
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isAdhanActive: Boolean = false
             private set
     }
 }
