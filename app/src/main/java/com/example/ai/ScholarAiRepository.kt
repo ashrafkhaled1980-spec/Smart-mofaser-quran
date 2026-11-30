@@ -64,7 +64,7 @@ class ScholarAiRepository {
     private val restClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(65, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
@@ -177,7 +177,7 @@ class ScholarAiRepository {
         prompt: String,
         onChunk: suspend (String) -> Unit
     ) {
-        val candidateModels = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        val candidateModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
         var lastError: Exception? = null
 
         for (modelId in candidateModels) {
@@ -488,8 +488,9 @@ class ScholarAiRepository {
     ): Bitmap? = withContext(Dispatchers.IO) {
         val candidates = listOf(
             selectedModelId,
-            "gemini-2.5-flash-image",
-            "gemini-2.0-flash-exp-image-generation"
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image"
         ).distinct()
 
         var lastError: Exception? = null
