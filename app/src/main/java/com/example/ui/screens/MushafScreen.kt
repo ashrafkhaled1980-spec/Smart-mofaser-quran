@@ -48,10 +48,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
@@ -122,12 +124,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.AyahEntity
 import com.example.data.model.AppLanguage
 import com.example.data.model.BookmarkType
+import com.example.data.model.QuranReciter
 import com.example.data.model.TafsirType
 import com.example.data.network.OfflineDownloadState
 import com.example.data.seed.QuranMetadata
 import com.example.ui.AppTab
 import com.example.ui.MainViewModel
 import com.example.ui.UiStrings
+import com.example.ui.components.RecitationsBottomSheet
 import com.example.ui.theme.AmiriFontFamily
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.MushafBorderGold
@@ -153,12 +157,17 @@ fun MushafScreen(
     val studyAyahs by viewModel.currentStudySurahAyahs.collectAsStateWithLifecycle()
     val cachedPageCount by viewModel.cachedPageCount.collectAsStateWithLifecycle()
     val downloadState by viewModel.offlineDownloadState.collectAsStateWithLifecycle()
+    val reciterStatsMap by viewModel.reciterStatsMap.collectAsStateWithLifecycle()
+    val recitationDownloadState by viewModel.recitationDownloadState.collectAsStateWithLifecycle()
+    val currentlyPlayingAyah by viewModel.currentlyPlayingAyah.collectAsStateWithLifecycle()
+    val recitationStatusMessage by viewModel.recitationStatusMessage.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val isAudioPlaying by viewModel.audioHelper.isPlaying.collectAsStateWithLifecycle()
     val isStudyMode by viewModel.mushafStudyMode.collectAsStateWithLifecycle()
 
     val isArabic = prefs.language == AppLanguage.AR
+    val selectedReciter = prefs.selectedReciter
     var selectedAyah by remember { mutableStateOf<AyahEntity?>(null) }
     var activeTafsir by rememberSaveable { mutableStateOf(TafsirType.MUYASSAR) }
     var tafsirFontSize by rememberSaveable { mutableFloatStateOf(17f) }
@@ -173,7 +182,16 @@ fun MushafScreen(
     var showSearchDialog by rememberSaveable { mutableStateOf(false) }
     var showOfflineDialog by rememberSaveable { mutableStateOf(false) }
     var showPageJumpDialog by rememberSaveable { mutableStateOf(false) }
+    var showRecitationsSheet by rememberSaveable { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(recitationStatusMessage) {
+        val msg = recitationStatusMessage
+        if (!msg.isNullOrBlank()) {
+            statusBanner = msg
+            viewModel.clearRecitationStatusMessage()
+        }
+    }
 
     val pagerState = rememberPagerState(
         initialPage = (currentPage - 1).coerceIn(0, 603),
@@ -225,6 +243,9 @@ fun MushafScreen(
                         pageNumber = pageNum,
                         ayahs = ayahsForPage,
                         selectedAyah = selectedAyah,
+                        currentlyPlayingAyah = currentlyPlayingAyah,
+                        selectedReciter = selectedReciter,
+                        isAudioPlaying = isAudioPlaying,
                         isZoomed = if (pageNum == currentPage) isPageZoomed else false,
                         isArabic = isArabic,
                         strings = strings,
@@ -237,6 +258,14 @@ fun MushafScreen(
                         onLanguageToggle = { viewModel.toggleLanguage() },
                         onSearchClick = { showSearchDialog = true },
                         onBookmarksClick = { showBookmarksSheet = true },
+                        onPlayPageToggle = {
+                            if (isAudioPlaying) {
+                                viewModel.audioHelper.stopAll()
+                            } else {
+                                viewModel.playAyahList(pageAyahs)
+                            }
+                        },
+                        onRecitersClick = { showRecitationsSheet = true },
                         onMenuClick = { showMenuSheet = true },
                         onPageNumberClick = { showPageJumpDialog = true },
                         onDownloadPrompt = { showOfflineDialog = true }
@@ -275,6 +304,8 @@ fun MushafScreen(
                     ayahs = studyAyahs,
                     activeTafsir = activeTafsir,
                     tafsirFontSize = tafsirFontSize,
+                    selectedReciter = selectedReciter,
+                    isAudioPlaying = isAudioPlaying,
                     isArabic = isArabic,
                     strings = strings,
                     onSelectSurah = { showSurahIndex = true },
@@ -282,6 +313,11 @@ fun MushafScreen(
                     onFontDelta = { delta ->
                         tafsirFontSize = (tafsirFontSize + delta).coerceIn(14f, 28f)
                     },
+                    onPlaySurahToggle = {
+                        if (isAudioPlaying) viewModel.audioHelper.stopAll()
+                        else viewModel.playAyahList(studyAyahs)
+                    },
+                    onOpenReciters = { showRecitationsSheet = true },
                     onAyahTap = { ayah ->
                         selectedAyah = ayah
                         viewModel.saveLastReadAyah(ayah)
@@ -447,14 +483,14 @@ fun MushafScreen(
                             Button(
                                 onClick = {
                                     if (isAudioPlaying) viewModel.audioHelper.stopAll()
-                                    else viewModel.audioHelper.playAyahRecitation(
-                                        ayah.surahNumber, ayah.ayahNumber, ayah.textUthmani
-                                    )
+                                    else viewModel.playSingleAyah(ayah)
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.height(36.dp)
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("play_single_ayah_button")
                             ) {
                                 Icon(
                                     if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
@@ -470,6 +506,17 @@ fun MushafScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+
+                            TafsirActionChip(
+                                label = if (isArabic) "تلاوة متصلة" else "Play Page",
+                                icon = Icons.Rounded.PlaylistPlay,
+                                onClick = { viewModel.playAyahList(pageAyahs, startFromAyah = ayah) }
+                            )
+                            TafsirActionChip(
+                                label = if (isArabic) selectedReciter.nameAr else selectedReciter.nameEn,
+                                icon = Icons.Rounded.Headphones,
+                                onClick = { showRecitationsSheet = true }
+                            )
 
                             TafsirActionChip(
                                 label = strings.listenTafsir,
@@ -582,6 +629,35 @@ fun MushafScreen(
                     onClick = {
                         showMenuSheet = false
                         isPageZoomed = !isPageZoomed
+                    }
+                )
+                MushafMenuRow(
+                    icon = Icons.Rounded.Headphones,
+                    title = if (isArabic) "القرّاء وتحميل التلاوات بدون نت" else "Reciters & Offline Audio",
+                    subtitle = if (isArabic) {
+                        val saved = reciterStatsMap[selectedReciter]?.downloadedAyahCount ?: 0
+                        "${selectedReciter.nameAr} • $saved آية محفوظة بدون نت"
+                    } else {
+                        val saved = reciterStatsMap[selectedReciter]?.downloadedAyahCount ?: 0
+                        "${selectedReciter.nameEn} • $saved ayahs offline"
+                    },
+                    onClick = {
+                        showMenuSheet = false
+                        showRecitationsSheet = true
+                    }
+                )
+                MushafMenuRow(
+                    icon = if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.PlaylistPlay,
+                    title = if (isArabic) {
+                        if (isAudioPlaying) "إيقاف التلاوة" else "تشغيل تلاوة الصفحة متصلة"
+                    } else {
+                        if (isAudioPlaying) "Stop Recitation" else "Play Full Page Continuously"
+                    },
+                    subtitle = if (isArabic) "بصوت ${selectedReciter.nameAr}" else selectedReciter.nameEn,
+                    onClick = {
+                        showMenuSheet = false
+                        if (isAudioPlaying) viewModel.audioHelper.stopAll()
+                        else viewModel.playAyahList(pageAyahs)
                     }
                 )
                 MushafMenuRow(
@@ -973,6 +1049,37 @@ fun MushafScreen(
             }
         )
     }
+
+    // Reciters & Offline Audio Downloads Bottom Sheet
+    if (showRecitationsSheet) {
+        val currentSurahMeta = QuranMetadata.surahForPage(currentPage)
+        RecitationsBottomSheet(
+            selectedReciter = selectedReciter,
+            reciterStatsMap = reciterStatsMap,
+            downloadState = recitationDownloadState,
+            currentPageNumber = currentPage,
+            currentSurahNumber = if (isStudyMode) studySurah else currentSurahMeta.number,
+            hasCurrentPageAyahs = pageAyahs.isNotEmpty(),
+            isArabic = isArabic,
+            onSelectReciter = { viewModel.setSelectedReciter(it) },
+            onDownloadCurrentPage = {
+                viewModel.downloadPageRecitation(currentPage, pageAyahs, selectedReciter)
+            },
+            onDownloadSurah = { surahNum ->
+                viewModel.downloadSurahRecitation(surahNum, selectedReciter)
+            },
+            onDownloadFullQuran = {
+                viewModel.downloadFullQuranRecitation(selectedReciter)
+            },
+            onCancelDownload = { viewModel.cancelRecitationDownload() },
+            onDeleteReciterDownloads = { rec -> viewModel.deleteReciterDownloads(rec) },
+            onDeleteSurahDownloads = { rec, surahNum -> viewModel.deleteSurahDownloads(rec, surahNum) },
+            onDismiss = {
+                viewModel.resetRecitationDownloadState()
+                showRecitationsSheet = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -1044,6 +1151,9 @@ private fun MushafOrnateBookPage(
     pageNumber: Int,
     ayahs: List<AyahEntity>,
     selectedAyah: AyahEntity?,
+    currentlyPlayingAyah: Pair<Int, Int>?,
+    selectedReciter: QuranReciter,
+    isAudioPlaying: Boolean,
     isZoomed: Boolean,
     isArabic: Boolean,
     strings: UiStrings,
@@ -1053,6 +1163,8 @@ private fun MushafOrnateBookPage(
     onLanguageToggle: () -> Unit,
     onSearchClick: () -> Unit,
     onBookmarksClick: () -> Unit,
+    onPlayPageToggle: () -> Unit,
+    onRecitersClick: () -> Unit,
     onMenuClick: () -> Unit,
     onPageNumberClick: () -> Unit,
     onDownloadPrompt: () -> Unit
@@ -1405,18 +1517,25 @@ private fun MushafOrnateBookPage(
                                 val ayahMap = remember(list) {
                                     list.associateBy { "${it.surahNumber}:${it.ayahNumber}" }
                                 }
-                                val annotatedPage: AnnotatedString = remember(list, selectedAyah) {
+                                val annotatedPage: AnnotatedString = remember(list, selectedAyah, currentlyPlayingAyah) {
                                     buildAnnotatedString {
                                         list.forEach { ayah ->
                                             val key = "${ayah.surahNumber}:${ayah.ayahNumber}"
                                             val isSelected = selectedAyah?.surahNumber == ayah.surahNumber &&
                                                 selectedAyah.ayahNumber == ayah.ayahNumber
+                                            val isRecitingNow = currentlyPlayingAyah?.first == ayah.surahNumber &&
+                                                currentlyPlayingAyah.second == ayah.ayahNumber
+                                            val highlightBg = when {
+                                                isRecitingNow -> Color(0xFFD1FAE5)
+                                                isSelected -> MushafHighlightWarm
+                                                else -> Color.Transparent
+                                            }
                                             val numAr = ArabicNormalizer.toArabicDigits(ayah.ayahNumber)
 
                                             pushStringAnnotation(tag = "AYAH", annotation = key)
                                             withStyle(
                                                 SpanStyle(
-                                                    background = if (isSelected) MushafHighlightWarm else Color.Transparent,
+                                                    background = highlightBg,
                                                     color = MushafInkDark
                                                 )
                                             ) {
@@ -1425,8 +1544,8 @@ private fun MushafOrnateBookPage(
                                             }
                                             withStyle(
                                                 SpanStyle(
-                                                    background = if (isSelected) MushafHighlightWarm else Color.Transparent,
-                                                    color = if (isSelected) EmeraldPrimary else Color(0xFF9C7232),
+                                                    background = highlightBg,
+                                                    color = if (isSelected || isRecitingNow) EmeraldPrimary else Color(0xFF9C7232),
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 0.86.em
                                                 )
@@ -1609,23 +1728,95 @@ private fun MushafOrnateBookPage(
                 }
             }
 
-            // 4. Bottom Centered Page Number Tab (hidden in full-screen zoom)
-            Surface(
-                color = Color.White,
-                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-                border = BorderStroke(1.dp, Color(0xFFB58C5A)),
-                shadowElevation = 2.dp,
+            // 4. Bottom Row: Play Page + Centered Page Number Tab + Reciter & Offline Selector
+            Row(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .clickable(onClick = onPageNumberClick)
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
             ) {
-                Text(
-                    text = if (isArabic) ArabicNormalizer.toArabicDigits(pageNumber) else "$pageNumber",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MushafInkDark,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 5.dp)
-                )
+                Surface(
+                    color = if (isAudioPlaying) MaterialTheme.colorScheme.errorContainer else Color.White,
+                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isAudioPlaying) MaterialTheme.colorScheme.error else Color(0xFFB58C5A)
+                    ),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .clickable(enabled = ayahs.isNotEmpty(), onClick = onPlayPageToggle)
+                        .testTag("mushaf_play_page_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isArabic) "تشغيل تلاوة الصفحة" else "Play Page Recitation",
+                            tint = if (isAudioPlaying) MaterialTheme.colorScheme.error else EmeraldPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isArabic) {
+                                if (isAudioPlaying) "إيقاف" else "تلاوة"
+                            } else {
+                                if (isAudioPlaying) "Stop" else "Listen"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isAudioPlaying) MaterialTheme.colorScheme.error else EmeraldPrimary
+                        )
+                    }
+                }
+
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                    border = BorderStroke(1.dp, Color(0xFFB58C5A)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.clickable(onClick = onPageNumberClick)
+                ) {
+                    Text(
+                        text = if (isArabic) ArabicNormalizer.toArabicDigits(pageNumber) else "$pageNumber",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MushafInkDark,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 5.dp)
+                    )
+                }
+
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                    border = BorderStroke(1.dp, Color(0xFFB58C5A)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .clickable(onClick = onRecitersClick)
+                        .testTag("mushaf_reciters_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Headphones,
+                            contentDescription = if (isArabic) "القراء وتحميل التلاوات" else "Reciters & Offline Audio",
+                            tint = EmeraldPrimary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isArabic) selectedReciter.shortNameAr else selectedReciter.shortNameEn,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MushafInkDark
+                        )
+                    }
+                }
             }
         }
     }
@@ -1637,11 +1828,15 @@ private fun StudyAndTafsirView(
     ayahs: List<AyahEntity>,
     activeTafsir: TafsirType,
     tafsirFontSize: Float,
+    selectedReciter: QuranReciter,
+    isAudioPlaying: Boolean,
     isArabic: Boolean,
     strings: UiStrings,
     onSelectSurah: () -> Unit,
     onSwitchTafsir: (TafsirType) -> Unit,
     onFontDelta: (Float) -> Unit,
+    onPlaySurahToggle: () -> Unit,
+    onOpenReciters: () -> Unit,
     onAyahTap: (AyahEntity) -> Unit,
     onDownloadPrompt: () -> Unit,
     modifier: Modifier = Modifier
@@ -1672,6 +1867,46 @@ private fun StudyAndTafsirView(
                         IconButton(onClick = { onFontDelta(2f) }) {
                             Icon(Icons.Rounded.Add, contentDescription = null)
                         }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onPlaySurahToggle,
+                        enabled = ayahs.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(
+                            if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (isArabic) {
+                                if (isAudioPlaying) "إيقاف" else "تلاوة السورة"
+                            } else {
+                                if (isAudioPlaying) "Stop" else "Play Surah"
+                            }
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenReciters,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isArabic) "${selectedReciter.nameAr} • بدون نت" else "${selectedReciter.nameEn} • Offline",
+                            maxLines = 1
+                        )
                     }
                 }
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {

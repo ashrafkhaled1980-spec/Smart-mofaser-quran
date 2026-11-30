@@ -53,6 +53,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".notifications.AdhkarAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".notifications.BootCompletedReceiver"
             android:exported="false">
             <intent-filter>

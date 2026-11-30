@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AdhkarRemindersDialog
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Mosque
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TouchApp
@@ -305,7 +308,9 @@ private fun HisnMuslimTab(
     isArabic: Boolean,
     strings: UiStrings
 ) {
+    val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     var selectedCategory by rememberSaveable { mutableStateOf(DhikrCategory.MORNING) }
+    var showAdhkarRemindersDialog by rememberSaveable { mutableStateOf(false) }
     val counts by viewModel.dhikrCounts.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
 
@@ -318,6 +323,60 @@ private fun HisnMuslimTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Daily Adhkar Reminders Banner Card
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { showAdhkarRemindersDialog = true }
+                    .testTag("open_adhkar_reminders_dialog_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = CircleShape,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isArabic) "تنبيهات أذكار الصباح والمساء" else "Morning & Evening Adhkar Reminders",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val morningTime = String.format(java.util.Locale.US, "%02d:%02d", prefs.morningAdhkarHour, prefs.morningAdhkarMinute)
+                        val eveningTime = String.format(java.util.Locale.US, "%02d:%02d", prefs.eveningAdhkarHour, prefs.eveningAdhkarMinute)
+                        Text(
+                            text = if (isArabic) {
+                                "الصباح: $morningTime (${if (prefs.morningAdhkarSpoken) "منطوقة" else "صامتة"}) • المساء: $eveningTime"
+                            } else {
+                                "Morning: $morningTime • Evening: $eveningTime"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
         // 6 Adhkar Category Chips + Reset All Counters Button (matching Screenshot 4)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -414,7 +473,13 @@ private fun HisnMuslimTab(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { viewModel.audioHelper.speakArabic(dhikr.textAr) }
+                                .clickable {
+                                    if (viewModel.audioHelper.isPlaying.value) {
+                                        viewModel.audioHelper.stopAll()
+                                    } else {
+                                        viewModel.playDhikr(dhikr)
+                                    }
+                                }
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -510,6 +575,26 @@ private fun HisnMuslimTab(
                 }
             }
         }
+    }
+
+    if (showAdhkarRemindersDialog) {
+        AdhkarRemindersDialog(
+            prefs = prefs,
+            isArabic = isArabic,
+            onSaveMorning = { enabled, hour, minute, spoken ->
+                viewModel.setMorningAdhkarSettings(enabled, hour, minute, spoken)
+            },
+            onSaveEvening = { enabled, hour, minute, spoken ->
+                viewModel.setEveningAdhkarSettings(enabled, hour, minute, spoken)
+            },
+            onTestMorning = {
+                viewModel.testAdhkarAlert(isMorning = true)
+            },
+            onTestEvening = {
+                viewModel.testAdhkarAlert(isMorning = false)
+            },
+            onDismiss = { showAdhkarRemindersDialog = false }
+        )
     }
 }
 

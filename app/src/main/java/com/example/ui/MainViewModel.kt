@@ -35,6 +35,7 @@ import com.example.data.model.CityInfo
 import com.example.data.model.MuadhinVoice
 import com.example.data.model.PrayerTimesResult
 import com.example.data.model.PrayerType
+import com.example.data.model.QuranReciter
 import com.example.data.model.ScholarMessage
 import com.example.data.model.StudioAspectRatio
 import com.example.data.model.StudioTheme
@@ -43,8 +44,12 @@ import com.example.data.network.NearbyMosque
 import com.example.data.network.NearbyMosquesRepository
 import com.example.data.network.OfflineDownloadState
 import com.example.data.network.QuranOfflineSyncRepository
+import com.example.data.network.RecitationDownloadState
+import com.example.data.network.RecitationOfflineRepository
+import com.example.data.network.ReciterStorageStats
 import com.example.data.seed.CitiesData
 import com.example.data.seed.QuranMetadata
+import com.example.notifications.AdhkarAlarmScheduler
 import com.example.notifications.PrayerAlarmScheduler
 import com.example.util.ArabicNormalizer
 import com.example.util.AudioManagerHelper
@@ -152,6 +157,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = UserPreferencesRepository(application)
     private val syncRepo = QuranOfflineSyncRepository(ayahDao)
+    private val recitationRepo = RecitationOfflineRepository(application)
     private val nearbyMosquesRepo = NearbyMosquesRepository()
     private val scholarRepo = ScholarAiRepository()
     val audioHelper = AudioManagerHelper(application)
@@ -204,6 +210,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val offlineDownloadState: StateFlow<OfflineDownloadState> = syncRepo.downloadState
 
+    val recitationDownloadState: StateFlow<RecitationDownloadState> = recitationRepo.downloadState
+
+    val reciterStatsMap: StateFlow<Map<QuranReciter, ReciterStorageStats>> =
+        recitationRepo.storageVersion
+            .map {
+                withContext(Dispatchers.IO) {
+                    QuranReciter.entries.associateWith { recitationRepo.getReciterStats(it) }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val currentlyPlayingAyah: StateFlow<Pair<Int, Int>?> = audioHelper.currentlyPlayingAyah
+
+    private val _recitationStatusMessage = MutableStateFlow<String?>(null)
+    val recitationStatusMessage: StateFlow<String?> = _recitationStatusMessage.asStateFlow()
+
     val bookmarks: StateFlow<List<BookmarkEntity>> = bookmarkDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -242,7 +264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _studioRatio = MutableStateFlow(StudioAspectRatio.SQUARE)
     val studioRatio: StateFlow<StudioAspectRatio> = _studioRatio.asStateFlow()
 
-    private val _studioAiModel = MutableStateFlow(AiImageModelOption.FLASH_LITE_IMAGE)
+    private val _studioAiModel = MutableStateFlow(AiImageModelOption.FLASH_IMAGE)
     val studioAiModel: StateFlow<AiImageModelOption> = _studioAiModel.asStateFlow()
 
     private val _studioAiImageState = MutableStateFlow<StudioAiImageState>(StudioAiImageState.Idle)
@@ -860,6 +882,136 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetOfflineDownloadState() {
         syncRepo.resetDownloadState()
+    }
+
+    // Reciter Selection, Playback & Offline Recitation Downloads
+    fun setSelectedReciter(reciter: QuranReciter) {
+        viewModelScope.launch {
+            prefsRepo.setSelectedReciter(reciter)
+        }
+    }
+
+    fun setMorningAdhkarSettings(enabled: Boolean, hour: Int, minute: Int, spoken: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setMorningAdhkarSettings(enabled, hour, minute, spoken)
+            AdhkarAlarmScheduler.scheduleAdhkarAlarms(getApplication(), prefs.value)
+        }
+    }
+
+    fun setEveningAdhkarSettings(enabled: Boolean, hour: Int, minute: Int, spoken: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setEveningAdhkarSettings(enabled, hour, minute, spoken)
+            AdhkarAlarmScheduler.scheduleAdhkarAlarms(getApplication(), prefs.value)
+        }
+    }
+
+    fun testAdhkarAlert(isMorning: Boolean) {
+        if (isMorning) {
+            audioHelper.playMorningAdhkarNatural()
+        } else {
+            audioHelper.playEveningAdhkarNatural()
+        }
+    }
+
+    fun playDhikr(dhikr: com.example.data.model.DhikrItem) {
+        audioHelper.playDhikrNatural(dhikr)
+    }
+
+    fun clearRecitationStatusMessage() {
+        _recitationStatusMessage.value = null
+    }
+
+    fun isAyahAudioCached(surah: Int, ayah: Int, reciter: QuranReciter = prefs.value.selectedReciter): Boolean =
+        recitationRepo.isAyahDownloaded(reciter, surah, ayah)
+
+    fun playSingleAyah(ayah: AyahEntity) {
+        val reciter = prefs.value.selectedReciter
+        val localFile = recitationRepo.cachedFileOrNull(reciter, ayah.surahNumber, ayah.ayahNumber)
+        audioHelper.playAyahRecitation(
+            surah = ayah.surahNumber,
+            ayah = ayah.ayahNumber,
+            fallbackArabicText = ayah.textUthmani,
+            reciter = reciter,
+            localFile = localFile,
+            onStreamedOnline = {
+                recitationRepo.cacheAyahInBackground(reciter, ayah.surahNumber, ayah.ayahNumber)
+            },
+            onPlaybackError = { msg ->
+                _recitationStatusMessage.value = msg
+            }
+        )
+    }
+
+    fun playAyahList(ayahs: List<AyahEntity>, startFromAyah: AyahEntity? = null) {
+        if (ayahs.isEmpty()) return
+        val startIdx = if (startFromAyah != null) {
+            ayahs.indexOfFirst {
+                it.surahNumber == startFromAyah.surahNumber && it.ayahNumber == startFromAyah.ayahNumber
+            }.coerceAtLeast(0)
+        } else {
+            0
+        }
+        val queue = ayahs.drop(startIdx).map {
+            AudioManagerHelper.AyahPlayItem(it.surahNumber, it.ayahNumber, it.textUthmani)
+        }
+        val reciter = prefs.value.selectedReciter
+        audioHelper.playAyahSequence(
+            items = queue,
+            reciter = reciter,
+            fileResolver = { s, a -> recitationRepo.cachedFileOrNull(reciter, s, a) },
+            onAyahStreamedOnline = { s, a ->
+                recitationRepo.cacheAyahInBackground(reciter, s, a)
+            },
+            onError = { msg ->
+                _recitationStatusMessage.value = msg
+            }
+        )
+    }
+
+    fun downloadPageRecitation(
+        pageNumber: Int,
+        ayahs: List<AyahEntity>,
+        reciter: QuranReciter = prefs.value.selectedReciter
+    ) {
+        val pairs = ayahs.map { it.surahNumber to it.ayahNumber }
+        if (pairs.isEmpty()) return
+        recitationRepo.startDownloadAyahs(
+            reciter = reciter,
+            ayahs = pairs,
+            scopeLabelAr = "صفحة $pageNumber — ${reciter.nameAr}",
+            scopeLabelEn = "Page $pageNumber — ${reciter.nameEn}"
+        )
+    }
+
+    fun downloadSurahRecitation(
+        surahNumber: Int,
+        reciter: QuranReciter = prefs.value.selectedReciter
+    ) {
+        recitationRepo.startDownloadSurah(reciter, surahNumber)
+    }
+
+    fun downloadFullQuranRecitation(reciter: QuranReciter = prefs.value.selectedReciter) {
+        recitationRepo.startDownloadFullQuran(reciter)
+    }
+
+    fun cancelRecitationDownload() {
+        recitationRepo.cancelActiveDownload()
+    }
+
+    fun resetRecitationDownloadState() {
+        recitationRepo.resetDownloadState()
+    }
+
+    fun deleteReciterDownloads(reciter: QuranReciter) {
+        viewModelScope.launch {
+            recitationRepo.deleteReciterDownloads(reciter)
+        }
+    }
+
+    fun deleteSurahDownloads(reciter: QuranReciter, surahNumber: Int) {
+        viewModelScope.launch {
+            recitationRepo.deleteSurahDownloads(reciter, surahNumber)
+        }
     }
 
     // Adhkar & Tasbih

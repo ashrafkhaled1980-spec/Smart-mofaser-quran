@@ -29,6 +29,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 val repo = UserPreferencesRepository(context)
                 val prefs = repo.prefsFlow.first()
                 PrayerAlarmScheduler.scheduleUpcomingAlarms(context, prefs)
+                AdhkarAlarmScheduler.scheduleAdhkarAlarms(context, prefs)
             } finally {
                 pendingResult.finish()
             }

@@ -75,14 +75,14 @@ class ScholarAiRepository {
 
     private val primaryModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-2.0-flash",
             systemInstruction = scholarSystemInstruction
         )
     }
 
     private val fastFallbackModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "gemini-1.5-flash",
             systemInstruction = scholarSystemInstruction
         )
     }
@@ -177,7 +177,7 @@ class ScholarAiRepository {
         prompt: String,
         onChunk: suspend (String) -> Unit
     ) {
-        val candidateModels = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
+        val candidateModels = listOf("gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro")
         var lastError: Exception? = null
 
         for (modelId in candidateModels) {
@@ -488,9 +488,9 @@ class ScholarAiRepository {
     ): Bitmap? = withContext(Dispatchers.IO) {
         val candidates = listOf(
             selectedModelId,
-            "gemini-nano-banana-2.1",
-            "gemini-3.1-flash-lite-image",
-            "gemini-3-pro-image"
+            "gemini-2.0-flash",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro"
         ).distinct()
 
         var lastError: Exception? = null
@@ -597,7 +597,7 @@ class ScholarAiRepository {
         } catch (e: Exception) {
             Log.e(TAG, "App Check token fetch failed ($activeAppCheckProviderLabel)", e)
             IllegalStateException(
-                "فشل التحقق عبر App Check ($activeAppCheckProviderLabel): ${e.localizedMessage ?: e.javaClass.simpleName}",
+                "فشل التحقق الأمني App Check. لتجاوز ذلك فوراً وبدون قيود، يرجى الضغط على زر (مفتاح API 🔑) في أعلى الشاشة وإدخال مفتاح Gemini API الشخصي الخاص بك من Google AI Studio.",
                 e
             )
         }

@@ -105,6 +105,22 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         configureAppCheck(this, intent)
     }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == android.view.KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            val serviceIntent = android.content.Intent(this, com.example.notifications.AdhanForegroundService::class.java).apply {
+                action = com.example.notifications.AdhanForegroundService.ACTION_STOP
+            }
+            try {
+                startService(serviceIntent)
+            } catch (_: Exception) {
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
 }
 
 private data class NavItemData(

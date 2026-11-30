@@ -184,7 +184,74 @@ enum class AiImageModelOption(
     val labelAr: String,
     val labelEn: String
 ) {
-    FLASH_LITE_IMAGE("gemini-3.1-flash-lite-image", "Gemini 3.1 Flash Lite Image — سريع ومتوازن", "Gemini 3.1 Flash Lite Image — Fast & Balanced"),
-    NANO_BANANA_2_1("gemini-nano-banana-2.1", "Gemini Nano Banana 2.1 — افتراضي فائق السرعة", "Gemini Nano Banana 2.1 — Default Fast"),
-    PRO_IMAGE("gemini-3-pro-image", "Gemini 3 Pro Image — جودة استوديو فائقة", "Gemini 3 Pro Image — Pro Studio")
+    FLASH_IMAGE("gemini-2.0-flash", "Gemini 2.0 Flash — فائق السرعة", "Gemini 2.0 Flash — Ultra Fast"),
+    PRO_IMAGE("gemini-1.5-pro", "Gemini 1.5 Pro — جودة عالية", "Gemini 1.5 Pro — High Quality"),
+    FLASH_LITE("gemini-1.5-flash", "Gemini 1.5 Flash — متوازن وسريع", "Gemini 1.5 Flash — Balanced")
+}
+
+enum class QuranReciter(
+    val id: String,
+    val nameAr: String,
+    val nameEn: String,
+    val shortNameAr: String,
+    val shortNameEn: String,
+    val subtitleAr: String,
+    val subtitleEn: String,
+    val everyAyahFolder: String
+) {
+    ABDUL_BASIT(
+        id = "abdul_basit",
+        nameAr = "عبد الباسط عبد الصمد",
+        nameEn = "Abdul Basit Abdul Samad",
+        shortNameAr = "عبد الباسط",
+        shortNameEn = "Abdul Basit",
+        subtitleAr = "المصحف المرتل",
+        subtitleEn = "Murattal",
+        everyAyahFolder = "Abdul_Basit_Murattal_64kbps"
+    ),
+    ALAFASY(
+        id = "alafasy",
+        nameAr = "مشاري راشد العفاسي",
+        nameEn = "Mishary Rashid Alafasy",
+        shortNameAr = "العفاسي",
+        shortNameEn = "Alafasy",
+        subtitleAr = "تلاوة نقية",
+        subtitleEn = "Murattal",
+        everyAyahFolder = "Alafasy_128kbps"
+    ),
+    HUSARY(
+        id = "husary",
+        nameAr = "محمود خليل الحصري",
+        nameEn = "Mahmoud Khalil Al-Husary",
+        shortNameAr = "الحصري",
+        shortNameEn = "Al-Husary",
+        subtitleAr = "المصحف المرتل",
+        subtitleEn = "Murattal",
+        everyAyahFolder = "Husary_64kbps"
+    ),
+    MINSHAWI(
+        id = "minshawi",
+        nameAr = "محمد صديق المنشاوي",
+        nameEn = "Mohamed Siddiq Al-Minshawi",
+        shortNameAr = "المنشاوي",
+        shortNameEn = "Al-Minshawi",
+        subtitleAr = "المصحف المرتل",
+        subtitleEn = "Murattal",
+        everyAyahFolder = "Minshawy_Murattal_128kbps"
+    );
+
+    fun ayahUrl(surah: Int, ayah: Int): String {
+        val s3 = surah.toString().padStart(3, '0')
+        val a3 = ayah.toString().padStart(3, '0')
+        return "https://everyayah.com/data/$everyAyahFolder/$s3$a3.mp3"
+    }
+
+    fun ayahCandidateUrls(surah: Int, ayah: Int): List<String> {
+        val s3 = surah.toString().padStart(3, '0')
+        val a3 = ayah.toString().padStart(3, '0')
+        return listOf(
+            "https://everyayah.com/data/$everyAyahFolder/$s3$a3.mp3",
+            "https://verses.everyayah.com/data/$everyAyahFolder/$s3$a3.mp3"
+        )
+    }
 }

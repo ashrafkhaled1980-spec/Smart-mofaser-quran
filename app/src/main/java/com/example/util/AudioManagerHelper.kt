@@ -15,8 +15,12 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import com.example.R
 import com.example.data.model.AdhanFormat
+import com.example.data.model.DhikrCategory
+import com.example.data.model.DhikrItem
 import com.example.data.model.MuadhinVoice
+import com.example.data.model.QuranReciter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -90,8 +95,13 @@ class AudioManagerHelper(context: Context) {
 
     private val inFlightDownloads = ConcurrentHashMap.newKeySet<String>()
 
+    private var sequenceGeneration: Long = 0L
+
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _currentlyPlayingAyah = MutableStateFlow<Pair<Int, Int>?>(null)
+    val currentlyPlayingAyah: StateFlow<Pair<Int, Int>?> = _currentlyPlayingAyah.asStateFlow()
 
     @Volatile
     private var selectedMaleVoice: Voice? = null
@@ -273,52 +283,78 @@ class AudioManagerHelper(context: Context) {
         initialDelayMs: Long = 0L
     ) {
         stopAll()
-        val announcement = when {
-            prayerNameAr.isNullOrBlank() -> "اقتربت الصلاة"
-            prayerNameAr == "الشروق" -> "اقترب وقت الشروق"
-            else -> "اقتربت صلاة $prayerNameAr"
-        }
-        val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
-
         chimeJob = scope.launch(Dispatchers.IO) {
             _isPlaying.value = true
-            var handedOffToTts = false
             try {
                 if (initialDelayMs > 0L) {
                     delay(initialDelayMs)
                 }
                 if (!isActive) return@launch
-                requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SONIFICATION)
-
-                // Clear, warm 3-note Islamic harmonic chime (C5 -> E5 -> G5)
-                playHarmonicTone(523.25, 340, usage, gain = 0.85)
-                delay(55)
-                playHarmonicTone(659.25, 340, usage, gain = 0.85)
-                delay(55)
-                playHarmonicTone(783.99, 520, usage, gain = 0.85)
-                delay(120)
-
-                if (isActive) {
-                    handedOffToTts = true
-                    scope.launch(Dispatchers.Main) {
-                        speakArabic(
-                            text = announcement,
-                            pitch = 0.94f,
-                            rate = 0.88f,
-                            isAlarm = isAlarm,
-                            onFallbackIfUnavailable = {
-                                _isPlaying.value = false
-                                abandonAudioFocus()
-                            }
-                        )
-                    }
+                withContext(Dispatchers.Main) {
+                    playRawAudioResource(R.raw.pre_prayer_human)
                 }
-            } finally {
-                if (!handedOffToTts) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Pre-prayer playback error", e)
+                _isPlaying.value = false
+                abandonAudioFocus()
+            }
+        }
+    }
+
+    fun playMorningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
+        stopAll()
+        playRawAudioResource(R.raw.morning_adhkar_human, onCompleted)
+    }
+
+    fun playEveningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
+        stopAll()
+        playRawAudioResource(R.raw.evening_adhkar_human, onCompleted)
+    }
+
+    fun playDhikrNatural(dhikr: DhikrItem, onCompleted: (() -> Unit)? = null) {
+        stopAll()
+        when (dhikr.category) {
+            DhikrCategory.MORNING -> {
+                playRawAudioResource(R.raw.morning_adhkar_human, onCompleted)
+            }
+            DhikrCategory.EVENING -> {
+                playRawAudioResource(R.raw.evening_adhkar_human, onCompleted)
+            }
+            else -> {
+                playRawAudioResource(R.raw.pre_prayer_human, onCompleted)
+            }
+        }
+    }
+
+    private fun playRawAudioResource(resId: Int, onCompleted: (() -> Unit)? = null) {
+        try {
+            requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_MUSIC)
+            _isPlaying.value = true
+            val mp = MediaPlayer.create(appContext, resId)
+            if (mp != null) {
+                mediaPlayer = mp
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .build()
+                )
+                mp.setOnCompletionListener { player ->
+                    player.release()
+                    if (mediaPlayer === player) mediaPlayer = null
                     _isPlaying.value = false
                     abandonAudioFocus()
+                    onCompleted?.invoke()
                 }
+                mp.start()
+            } else {
+                _isPlaying.value = false
+                abandonAudioFocus()
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to play raw audio resource $resId", e)
+            _isPlaying.value = false
+            abandonAudioFocus()
         }
     }
 
@@ -400,14 +436,14 @@ class AudioManagerHelper(context: Context) {
         val isLocalFile = !source.startsWith("http")
         try {
             _isPlaying.value = true
-            val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
+            val usage = AudioAttributes.USAGE_MEDIA
             requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_MUSIC)
             val mp = MediaPlayer().apply {
                 setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .setUsage(usage)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
                 setDataSource(source)
@@ -551,14 +587,149 @@ class AudioManagerHelper(context: Context) {
         }
     }
 
-    fun playAyahRecitation(surah: Int, ayah: Int, fallbackArabicText: String) {
-        stopAll()
-        val s3 = surah.toString().padStart(3, '0')
-        val a3 = ayah.toString().padStart(3, '0')
-        val url = "https://verses.everyayah.com/data/Alafasy_128kbps/$s3$a3.mp3"
+    data class AyahPlayItem(
+        val surah: Int,
+        val ayah: Int,
+        val fallbackArabicText: String
+    )
 
+    fun playAyahRecitation(
+        surah: Int,
+        ayah: Int,
+        fallbackArabicText: String,
+        reciter: QuranReciter = QuranReciter.ALAFASY,
+        localFile: File? = null,
+        onStreamedOnline: (() -> Unit)? = null,
+        onPlaybackError: ((String) -> Unit)? = null
+    ) {
+        stopAll()
+        playAyahInternal(
+            surah = surah,
+            ayah = ayah,
+            reciter = reciter,
+            localFile = localFile,
+            fallbackArabicText = fallbackArabicText,
+            allowTtsFallback = false,
+            onStreamedOnline = onStreamedOnline,
+            onCompleted = {
+                _currentlyPlayingAyah.value = null
+                _isPlaying.value = false
+                abandonAudioFocus()
+            },
+            onError = { msg ->
+                _currentlyPlayingAyah.value = null
+                _isPlaying.value = false
+                abandonAudioFocus()
+                onPlaybackError?.invoke(msg)
+            }
+        )
+    }
+
+    fun playAyahSequence(
+        items: List<AyahPlayItem>,
+        reciter: QuranReciter,
+        fileResolver: (Int, Int) -> File?,
+        onAyahStreamedOnline: (Int, Int) -> Unit = { _, _ -> },
+        onAllCompleted: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        stopAll()
+        if (items.isEmpty()) return
+        val gen = ++sequenceGeneration
+
+        fun playAt(index: Int) {
+            if (gen != sequenceGeneration) return
+            if (index >= items.size) {
+                _currentlyPlayingAyah.value = null
+                _isPlaying.value = false
+                abandonAudioFocus()
+                onAllCompleted()
+                return
+            }
+            val item = items[index]
+            val localFile = fileResolver(item.surah, item.ayah)
+            playAyahInternal(
+                surah = item.surah,
+                ayah = item.ayah,
+                reciter = reciter,
+                localFile = localFile,
+                fallbackArabicText = item.fallbackArabicText,
+                allowTtsFallback = false,
+                onStreamedOnline = { onAyahStreamedOnline(item.surah, item.ayah) },
+                onCompleted = {
+                    if (gen == sequenceGeneration) {
+                        playAt(index + 1)
+                    }
+                },
+                onError = { msg ->
+                    if (gen == sequenceGeneration) {
+                        _currentlyPlayingAyah.value = null
+                        _isPlaying.value = false
+                        abandonAudioFocus()
+                        onError(msg)
+                    }
+                }
+            )
+        }
+
+        playAt(0)
+    }
+
+    private fun playAyahInternal(
+        surah: Int,
+        ayah: Int,
+        reciter: QuranReciter,
+        localFile: File?,
+        fallbackArabicText: String,
+        allowTtsFallback: Boolean,
+        onStreamedOnline: (() -> Unit)?,
+        onCompleted: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val hasLocal = localFile != null && localFile.exists() && localFile.length() > 512L
+        val sources = if (hasLocal) {
+            listOf(localFile!!.absolutePath)
+        } else {
+            reciter.ayahCandidateUrls(surah, ayah)
+        }
+
+        playAyahFromSources(
+            sources = sources,
+            index = 0,
+            surah = surah,
+            ayah = ayah,
+            reciter = reciter,
+            hasLocal = hasLocal,
+            onStreamedOnline = onStreamedOnline,
+            onCompleted = onCompleted,
+            onError = onError
+        )
+    }
+
+    private fun playAyahFromSources(
+        sources: List<String>,
+        index: Int,
+        surah: Int,
+        ayah: Int,
+        reciter: QuranReciter,
+        hasLocal: Boolean,
+        onStreamedOnline: (() -> Unit)?,
+        onCompleted: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (index >= sources.size) {
+            _currentlyPlayingAyah.value = null
+            _isPlaying.value = false
+            abandonAudioFocus()
+            onError("تعذر تشغيل تلاوة الآية ($ayah) للقارئ ${reciter.nameAr}. قم بالتحميل للاستماع بدون إنترنت.")
+            return
+        }
+
+        val source = sources[index]
         try {
+            requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
             _isPlaying.value = true
+            _currentlyPlayingAyah.value = surah to ayah
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -566,25 +737,50 @@ class AudioManagerHelper(context: Context) {
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
-                setDataSource(url)
-                setOnPreparedListener { it.start() }
-                setOnCompletionListener {
-                    _isPlaying.value = false
-                    it.release()
-                    if (mediaPlayer === it) mediaPlayer = null
+                setDataSource(source)
+                setOnPreparedListener { player ->
+                    if (mediaPlayer === player) {
+                        player.start()
+                        if (!hasLocal) onStreamedOnline?.invoke()
+                    }
+                }
+                setOnCompletionListener { player ->
+                    player.release()
+                    if (mediaPlayer === player) mediaPlayer = null
+                    onCompleted()
                 }
                 setOnErrorListener { player, _, _ ->
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
-                    speakArabic(fallbackArabicText, pitch = 1.0f, rate = 0.85f)
+                    playAyahFromSources(
+                        sources = sources,
+                        index = index + 1,
+                        surah = surah,
+                        ayah = ayah,
+                        reciter = reciter,
+                        hasLocal = hasLocal,
+                        onStreamedOnline = onStreamedOnline,
+                        onCompleted = onCompleted,
+                        onError = onError
+                    )
                     true
                 }
                 prepareAsync()
             }
             mediaPlayer = mp
         } catch (e: Exception) {
-            Log.w(TAG, "Streaming ayah fallback to TTS: ${e.message}")
-            speakArabic(fallbackArabicText, pitch = 1.0f, rate = 0.85f)
+            Log.w(TAG, "Ayah playback error on source $source: ${e.message}")
+            playAyahFromSources(
+                sources = sources,
+                index = index + 1,
+                surah = surah,
+                ayah = ayah,
+                reciter = reciter,
+                hasLocal = hasLocal,
+                onStreamedOnline = onStreamedOnline,
+                onCompleted = onCompleted,
+                onError = onError
+            )
         }
     }
 
@@ -706,6 +902,7 @@ class AudioManagerHelper(context: Context) {
     }
 
     fun stopAll() {
+        sequenceGeneration++
         chimeJob?.cancel()
         chimeJob = null
         twoTakbirJob?.cancel()
@@ -740,6 +937,7 @@ class AudioManagerHelper(context: Context) {
         } catch (_: Exception) {
         }
         abandonAudioFocus()
+        _currentlyPlayingAyah.value = null
         _isPlaying.value = false
     }
 

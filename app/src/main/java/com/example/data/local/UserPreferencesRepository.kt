@@ -17,6 +17,7 @@ import com.example.data.model.CalculationMethod
 import com.example.data.model.CityInfo
 import com.example.data.model.MuadhinVoice
 import com.example.data.model.PrayerType
+import com.example.data.model.QuranReciter
 import com.example.data.seed.CitiesData
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -44,7 +45,16 @@ data class UserPrefsState(
     val tasbihTotalCount: Long = 0L,
     val tasbihCycleTarget: Int = 33,
     val tasbihSelectedPresetIndex: Int = 0,
-    val customGeminiApiKey: String = ""
+    val customGeminiApiKey: String = "",
+    val selectedReciter: QuranReciter = QuranReciter.ALAFASY,
+    val morningAdhkarEnabled: Boolean = true,
+    val morningAdhkarHour: Int = 6,
+    val morningAdhkarMinute: Int = 0,
+    val morningAdhkarSpoken: Boolean = true,
+    val eveningAdhkarEnabled: Boolean = true,
+    val eveningAdhkarHour: Int = 17,
+    val eveningAdhkarMinute: Int = 0,
+    val eveningAdhkarSpoken: Boolean = true
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -76,6 +86,15 @@ class UserPreferencesRepository(private val context: Context) {
         val TASBIH_CYCLE = intPreferencesKey("tasbih_cycle")
         val TASBIH_PRESET = intPreferencesKey("tasbih_preset")
         val CUSTOM_GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
+        val SELECTED_RECITER = stringPreferencesKey("selected_reciter")
+        val MORNING_ADHIKAR_ENABLED = booleanPreferencesKey("morning_adhkar_enabled")
+        val MORNING_ADHIKAR_HOUR = intPreferencesKey("morning_adhkar_hour")
+        val MORNING_ADHIKAR_MINUTE = intPreferencesKey("morning_adhkar_minute")
+        val MORNING_ADHIKAR_SPOKEN = booleanPreferencesKey("morning_adhkar_spoken")
+        val EVENING_ADHIKAR_ENABLED = booleanPreferencesKey("evening_adhkar_enabled")
+        val EVENING_ADHIKAR_HOUR = intPreferencesKey("evening_adhkar_hour")
+        val EVENING_ADHIKAR_MINUTE = intPreferencesKey("evening_adhkar_minute")
+        val EVENING_ADHIKAR_SPOKEN = booleanPreferencesKey("evening_adhkar_spoken")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.dataStore.data.map { prefs ->
@@ -126,7 +145,17 @@ class UserPreferencesRepository(private val context: Context) {
             tasbihTotalCount = prefs[Keys.TASBIH_TOTAL]?.toLongOrNull() ?: 0L,
             tasbihCycleTarget = prefs[Keys.TASBIH_CYCLE] ?: 33,
             tasbihSelectedPresetIndex = prefs[Keys.TASBIH_PRESET] ?: 0,
-            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty()
+            customGeminiApiKey = prefs[Keys.CUSTOM_GEMINI_API_KEY].orEmpty(),
+            selectedReciter = QuranReciter.entries.find { it.id == prefs[Keys.SELECTED_RECITER] }
+                ?: QuranReciter.ALAFASY,
+            morningAdhkarEnabled = prefs[Keys.MORNING_ADHIKAR_ENABLED] ?: true,
+            morningAdhkarHour = prefs[Keys.MORNING_ADHIKAR_HOUR] ?: 6,
+            morningAdhkarMinute = prefs[Keys.MORNING_ADHIKAR_MINUTE] ?: 0,
+            morningAdhkarSpoken = prefs[Keys.MORNING_ADHIKAR_SPOKEN] ?: true,
+            eveningAdhkarEnabled = prefs[Keys.EVENING_ADHIKAR_ENABLED] ?: true,
+            eveningAdhkarHour = prefs[Keys.EVENING_ADHIKAR_HOUR] ?: 17,
+            eveningAdhkarMinute = prefs[Keys.EVENING_ADHIKAR_MINUTE] ?: 0,
+            eveningAdhkarSpoken = prefs[Keys.EVENING_ADHIKAR_SPOKEN] ?: true
         )
     }
 
@@ -225,6 +254,28 @@ class UserPreferencesRepository(private val context: Context) {
             } else {
                 prefs[Keys.CUSTOM_GEMINI_API_KEY] = clean
             }
+        }
+    }
+
+    suspend fun setSelectedReciter(reciter: QuranReciter) {
+        context.dataStore.edit { it[Keys.SELECTED_RECITER] = reciter.id }
+    }
+
+    suspend fun setMorningAdhkarSettings(enabled: Boolean, hour: Int, minute: Int, spoken: Boolean) {
+        context.dataStore.edit {
+            it[Keys.MORNING_ADHIKAR_ENABLED] = enabled
+            it[Keys.MORNING_ADHIKAR_HOUR] = hour
+            it[Keys.MORNING_ADHIKAR_MINUTE] = minute
+            it[Keys.MORNING_ADHIKAR_SPOKEN] = spoken
+        }
+    }
+
+    suspend fun setEveningAdhkarSettings(enabled: Boolean, hour: Int, minute: Int, spoken: Boolean) {
+        context.dataStore.edit {
+            it[Keys.EVENING_ADHIKAR_ENABLED] = enabled
+            it[Keys.EVENING_ADHIKAR_HOUR] = hour
+            it[Keys.EVENING_ADHIKAR_MINUTE] = minute
+            it[Keys.EVENING_ADHIKAR_SPOKEN] = spoken
         }
     }
 }
