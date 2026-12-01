@@ -98,7 +98,12 @@ data class UiStrings(
     val juzLabel: String,
     val ayahLabel: String,
     val surahLabel: String,
-    val savedSuccess: String
+    val savedSuccess: String,
+    val salawatReminderTitle: String,
+    val salawatPhraseDisplay: String,
+    val salawatEnableLabel: String,
+    val salawatIntervalLabel: String,
+    val salawatTestAudio: String
 )
 
 fun stringsFor(language: AppLanguage): UiStrings = when (language) {
@@ -198,7 +203,12 @@ fun stringsFor(language: AppLanguage): UiStrings = when (language) {
         juzLabel = "الجزء",
         ayahLabel = "آية",
         surahLabel = "سورة",
-        savedSuccess = "تم الحفظ بنجاح"
+        savedSuccess = "تم الحفظ بنجاح",
+        salawatReminderTitle = "التذكير الصوتي بالصلاة على النبي ﷺ",
+        salawatPhraseDisplay = "اللَّهُمَّ صَلِّ وَسَلِّمْ وَبَارِكْ عَلَىٰ نَبِيِّنَا مُحَمَّدٍ",
+        salawatEnableLabel = "تفعيل التنبيه الصوتي المتكرر",
+        salawatIntervalLabel = "تكرار التنبيه كل:",
+        salawatTestAudio = "تجربة صوت الصلاة على النبي ﷺ"
     )
     AppLanguage.EN -> UiStrings(
         appTitle = "Muadhin & Mushaf AI",
@@ -296,6 +306,11 @@ fun stringsFor(language: AppLanguage): UiStrings = when (language) {
         juzLabel = "Juz",
         ayahLabel = "Ayah",
         surahLabel = "Surah",
-        savedSuccess = "Saved successfully"
+        savedSuccess = "Saved successfully",
+        salawatReminderTitle = "Salawat Audio Reminder ﷺ",
+        salawatPhraseDisplay = "Allahumma salli wa sallim wa barik 'ala nabiyyina Muhammad",
+        salawatEnableLabel = "Enable Recurring Audio Alert",
+        salawatIntervalLabel = "Repeat every:",
+        salawatTestAudio = "Test Salawat Voice Alert"
     )
 }

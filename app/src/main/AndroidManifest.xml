@@ -57,6 +57,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".notifications.SalawatAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".notifications.BootCompletedReceiver"
             android:exported="false">
             <intent-filter>
@@ -71,6 +75,11 @@
 
         <service
             android:name=".notifications.AdhanForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name=".notifications.QuranRecitationService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 

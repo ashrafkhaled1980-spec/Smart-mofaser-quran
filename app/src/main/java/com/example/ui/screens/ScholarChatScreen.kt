@@ -352,7 +352,7 @@ fun ScholarChatScreen(
                                             )
                                         }
                                         IconButton(
-                                            onClick = { viewModel.audioHelper.speakArabic(msg.text) },
+                                            onClick = { viewModel.audioHelper.speakNatural(msg.text, preferArabic = isArabic) },
                                             modifier = Modifier.size(32.dp)
                                         ) {
                                             Icon(

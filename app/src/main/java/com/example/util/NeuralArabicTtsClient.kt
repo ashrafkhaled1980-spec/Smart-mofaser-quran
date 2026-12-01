@@ -60,6 +60,7 @@ class NeuralArabicTtsClient(context: Context) {
         text: String,
         voice: String = DEFAULT_ARABIC_MALE_VOICE,
         rate: String = DEFAULT_SPEECH_RATE,
+        languageTag: String = "ar-SA",
         timeoutMs: Long = 12_000L
     ): File? = withContext(Dispatchers.IO) {
         val clean = text.trim()
@@ -71,10 +72,10 @@ class NeuralArabicTtsClient(context: Context) {
         }
 
         val audioBytes = withTimeoutOrNull(timeoutMs) {
-            var bytes = requestSynthesisOnce(clean, voice, rate)
+            var bytes = requestSynthesisOnce(clean, voice, rate, languageTag)
             if (bytes == null) {
                 // Retry once in case clock skew was just adjusted from server Date header
-                bytes = requestSynthesisOnce(clean, voice, rate)
+                bytes = requestSynthesisOnce(clean, voice, rate, languageTag)
             }
             bytes
         } ?: return@withContext null
@@ -90,7 +91,8 @@ class NeuralArabicTtsClient(context: Context) {
     private suspend fun requestSynthesisOnce(
         text: String,
         voice: String,
-        rate: String
+        rate: String,
+        languageTag: String
     ): ByteArray? {
         val deferred = CompletableDeferred<ByteArray?>()
         val connId = uuidNoDashes()
@@ -127,7 +129,7 @@ class NeuralArabicTtsClient(context: Context) {
                     }
                     webSocket.send(configFrame)
 
-                    val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ar-SA'>" +
+                    val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$languageTag'>" +
                         "<voice name='$voice'>" +
                         "<prosody pitch='+0Hz' rate='$rate' volume='+0%'>" +
                         escapeXml(text) +
@@ -246,6 +248,8 @@ class NeuralArabicTtsClient(context: Context) {
     companion object {
         const val DEFAULT_ARABIC_MALE_VOICE = "ar-SA-HamedNeural"
         const val DEFAULT_SPEECH_RATE = "-6%"
+        const val DEFAULT_ENGLISH_MALE_VOICE = "en-US-AndrewNeural"
+        const val DEFAULT_ENGLISH_SPEECH_RATE = "-4%"
 
         fun generateSecMsGecV2(
             unixTimestampSeconds: Long? = null,

@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
         PrayerAlarmReceiver.ensureChannels(this)
+        com.example.notifications.SalawatAlarmReceiver.ensureSalawatChannel(this)
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         registerAdhanScreenOffReceiver()
 
@@ -81,6 +82,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             activeViewModel = viewModel
+            if (intent?.getBooleanExtra(com.example.notifications.QuranRecitationService.EXTRA_OPEN_MUSHAF, false) == true) {
+                viewModel.selectTab(AppTab.MUSHAF)
+            }
             val prefs by viewModel.prefs.collectAsStateWithLifecycle()
             val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
             val mushafStudyMode by viewModel.mushafStudyMode.collectAsStateWithLifecycle()
@@ -160,6 +164,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         configureAppCheck(this, intent)
+        if (intent.getBooleanExtra(com.example.notifications.QuranRecitationService.EXTRA_OPEN_MUSHAF, false)) {
+            activeViewModel?.selectTab(AppTab.MUSHAF)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {

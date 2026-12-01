@@ -21,6 +21,7 @@ import com.example.data.model.DhikrCategory
 import com.example.data.model.DhikrItem
 import com.example.data.model.MuadhinVoice
 import com.example.data.model.QuranReciter
+import com.example.data.seed.QuranMetadata
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +78,8 @@ class AudioManagerHelper(context: Context) {
     private val neuralTtsClient = NeuralArabicTtsClient(appContext)
     @Volatile
     var speechDiacritizer: (suspend (String) -> String?)? = null
+    @Volatile
+    var preferArabicUi: Boolean = true
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady = false
@@ -112,14 +115,43 @@ class AudioManagerHelper(context: Context) {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    private val _isPaused = MutableStateFlow(false)
+    val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
+
+    private val _isContinuousRecitation = MutableStateFlow(false)
+    val isContinuousRecitation: StateFlow<Boolean> = _isContinuousRecitation.asStateFlow()
+
+    private val _activeReciter = MutableStateFlow(QuranReciter.ALAFASY)
+    val activeReciter: StateFlow<QuranReciter> = _activeReciter.asStateFlow()
+
     private val _currentPlaybackKind = MutableStateFlow(AudioPlaybackKind.NONE)
     val currentPlaybackKind: StateFlow<AudioPlaybackKind> = _currentPlaybackKind.asStateFlow()
 
     fun isAdhanPlaying(): Boolean =
         _isPlaying.value && _currentPlaybackKind.value == AudioPlaybackKind.ADHAN
 
+    fun isAdhanOrPreAlertPlaying(): Boolean =
+        _isPlaying.value && (
+            _currentPlaybackKind.value == AudioPlaybackKind.ADHAN ||
+                _currentPlaybackKind.value == AudioPlaybackKind.PRE_PRAYER_ALERT
+            )
+
     private val _currentlyPlayingAyah = MutableStateFlow<Pair<Int, Int>?>(null)
     val currentlyPlayingAyah: StateFlow<Pair<Int, Int>?> = _currentlyPlayingAyah.asStateFlow()
+
+    private var activeContinuousSession: ContinuousQuranSession? = null
+
+    @Volatile
+    private var isAyahPlayerPrepared = false
+
+    private data class ContinuousQuranSession(
+        val reciter: QuranReciter,
+        val fileResolver: (Int, Int) -> File?,
+        val onAyahStreamedOnline: (Int, Int) -> Unit,
+        val onPrefetchNext: (Int, Int) -> Unit,
+        val onAllCompleted: () -> Unit,
+        val onError: (String) -> Unit
+    )
 
     @Volatile
     private var selectedMaleVoice: Voice? = null
@@ -353,6 +385,39 @@ class AudioManagerHelper(context: Context) {
             playbackKind = AudioPlaybackKind.ADHKAR,
             onCompleted = onCompleted
         )
+    }
+
+    fun playSalawatNatural(onCompleted: (() -> Unit)? = null) {
+        stopAll()
+        try {
+            playRawAudioResource(
+                resId = R.raw.salawat_human,
+                contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                playbackKind = AudioPlaybackKind.ADHKAR,
+                onCompleted = onCompleted
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Falling back to neural speech for Salawat", e)
+            speakArabic(
+                text = SALAWAT_SPEECH_TEXT,
+                pitch = 0.88f,
+                rate = 0.88f,
+                isAlarm = false,
+                playbackKind = AudioPlaybackKind.ADHKAR
+            )
+        }
+    }
+
+    fun prefetchSalawat() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val prepared = ArabicSpeechTextHelper.prepareForSpeech(SALAWAT_SPEECH_TEXT)
+                if (neuralTtsClient.getCachedAudioFile(prepared) == null) {
+                    neuralTtsClient.synthesizeToCacheFile(prepared)
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun playDhikrNatural(dhikr: DhikrItem, onCompleted: (() -> Unit)? = null) {
@@ -679,6 +744,8 @@ class AudioManagerHelper(context: Context) {
         onPlaybackError: ((String) -> Unit)? = null
     ) {
         stopAll()
+        _activeReciter.value = reciter
+        _isContinuousRecitation.value = false
         playAyahInternal(
             surah = surah,
             ayah = ayah,
@@ -699,6 +766,165 @@ class AudioManagerHelper(context: Context) {
         )
     }
 
+    /**
+     * Plays Quran continuously from (startSurah, startAyah) across pages and Surahs
+     * until Surah 114:6 finishes or the user pauses/stops playback.
+     */
+    fun playContinuousQuran(
+        startSurah: Int,
+        startAyah: Int,
+        reciter: QuranReciter,
+        fileResolver: (Int, Int) -> File?,
+        onAyahStreamedOnline: (Int, Int) -> Unit = { _, _ -> },
+        onPrefetchNext: (Int, Int) -> Unit = { _, _ -> },
+        onAllCompleted: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        stopAll()
+        val session = ContinuousQuranSession(
+            reciter = reciter,
+            fileResolver = fileResolver,
+            onAyahStreamedOnline = onAyahStreamedOnline,
+            onPrefetchNext = onPrefetchNext,
+            onAllCompleted = onAllCompleted,
+            onError = onError
+        )
+        activeContinuousSession = session
+        _activeReciter.value = reciter
+        _isContinuousRecitation.value = true
+        _isPaused.value = false
+        val gen = ++sequenceGeneration
+        playContinuousStep(startSurah, startAyah, session, gen)
+    }
+
+    private fun playContinuousStep(
+        surah: Int,
+        ayah: Int,
+        session: ContinuousQuranSession,
+        gen: Long
+    ) {
+        if (gen != sequenceGeneration) return
+        val localFile = session.fileResolver(surah, ayah)
+        nextQuranAyah(surah, ayah)?.let { (ns, na) ->
+            session.onPrefetchNext(ns, na)
+        }
+        playAyahInternal(
+            surah = surah,
+            ayah = ayah,
+            reciter = session.reciter,
+            localFile = localFile,
+            fallbackArabicText = "",
+            allowTtsFallback = false,
+            onStreamedOnline = { session.onAyahStreamedOnline(surah, ayah) },
+            onCompleted = {
+                if (gen == sequenceGeneration) {
+                    val next = nextQuranAyah(surah, ayah)
+                    if (next != null) {
+                        playContinuousStep(next.first, next.second, session, gen)
+                    } else {
+                        _currentlyPlayingAyah.value = null
+                        _isContinuousRecitation.value = false
+                        activeContinuousSession = null
+                        markPlaybackStopped()
+                        session.onAllCompleted()
+                    }
+                }
+            },
+            onError = { msg ->
+                if (gen == sequenceGeneration) {
+                    _currentlyPlayingAyah.value = null
+                    _isContinuousRecitation.value = false
+                    activeContinuousSession = null
+                    markPlaybackStopped()
+                    session.onError(msg)
+                }
+            }
+        )
+    }
+
+    fun pauseRecitation() {
+        if (_currentPlaybackKind.value != AudioPlaybackKind.QURAN_RECITATION) return
+        _isPaused.value = true
+        _isPlaying.value = false
+        try {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun resumeRecitation() {
+        if (!_isPaused.value) return
+        val mp = mediaPlayer
+        if (mp != null && _currentPlaybackKind.value == AudioPlaybackKind.QURAN_RECITATION) {
+            if (!isAyahPlayerPrepared) {
+                // Still buffering: clear pause flag so setOnPreparedListener starts automatically
+                requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
+                _isPaused.value = false
+                _isPlaying.value = true
+                return
+            }
+            try {
+                requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
+                _isPaused.value = false
+                _isPlaying.value = true
+                mp.start()
+                return
+            } catch (_: Exception) {
+            }
+        }
+        val current = _currentlyPlayingAyah.value
+        val session = activeContinuousSession
+        if (current != null && session != null) {
+            _isPaused.value = false
+            val gen = ++sequenceGeneration
+            playContinuousStep(current.first, current.second, session, gen)
+        }
+    }
+
+    fun toggleRecitationPauseResume() {
+        if (_isPlaying.value && _currentPlaybackKind.value == AudioPlaybackKind.QURAN_RECITATION) {
+            pauseRecitation()
+        } else if (_isPaused.value) {
+            resumeRecitation()
+        }
+    }
+
+    fun skipToNextQuranAyah() {
+        val current = _currentlyPlayingAyah.value ?: return
+        val next = nextQuranAyah(current.first, current.second) ?: return
+        val session = activeContinuousSession ?: return
+        sequenceGeneration++
+        try {
+            mediaPlayer?.let {
+                if (it.isPlaying) it.stop()
+                it.release()
+            }
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        _isPaused.value = false
+        playContinuousStep(next.first, next.second, session, sequenceGeneration)
+    }
+
+    fun skipToPreviousQuranAyah() {
+        val current = _currentlyPlayingAyah.value ?: return
+        val prev = previousQuranAyah(current.first, current.second) ?: return
+        val session = activeContinuousSession ?: return
+        sequenceGeneration++
+        try {
+            mediaPlayer?.let {
+                if (it.isPlaying) it.stop()
+                it.release()
+            }
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        _isPaused.value = false
+        playContinuousStep(prev.first, prev.second, session, sequenceGeneration)
+    }
+
     fun playAyahSequence(
         items: List<AyahPlayItem>,
         reciter: QuranReciter,
@@ -707,44 +933,16 @@ class AudioManagerHelper(context: Context) {
         onAllCompleted: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
-        stopAll()
-        if (items.isEmpty()) return
-        val gen = ++sequenceGeneration
-
-        fun playAt(index: Int) {
-            if (gen != sequenceGeneration) return
-            if (index >= items.size) {
-                _currentlyPlayingAyah.value = null
-                markPlaybackStopped()
-                onAllCompleted()
-                return
-            }
-            val item = items[index]
-            val localFile = fileResolver(item.surah, item.ayah)
-            playAyahInternal(
-                surah = item.surah,
-                ayah = item.ayah,
-                reciter = reciter,
-                localFile = localFile,
-                fallbackArabicText = item.fallbackArabicText,
-                allowTtsFallback = false,
-                onStreamedOnline = { onAyahStreamedOnline(item.surah, item.ayah) },
-                onCompleted = {
-                    if (gen == sequenceGeneration) {
-                        playAt(index + 1)
-                    }
-                },
-                onError = { msg ->
-                    if (gen == sequenceGeneration) {
-                        _currentlyPlayingAyah.value = null
-                        markPlaybackStopped()
-                        onError(msg)
-                    }
-                }
-            )
-        }
-
-        playAt(0)
+        val first = items.firstOrNull() ?: return
+        playContinuousQuran(
+            startSurah = first.surah,
+            startAyah = first.ayah,
+            reciter = reciter,
+            fileResolver = fileResolver,
+            onAyahStreamedOnline = onAyahStreamedOnline,
+            onAllCompleted = onAllCompleted,
+            onError = onError
+        )
     }
 
     private fun playAyahInternal(
@@ -800,9 +998,13 @@ class AudioManagerHelper(context: Context) {
         try {
             requestAudioFocus(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
             _currentPlaybackKind.value = AudioPlaybackKind.QURAN_RECITATION
+            _activeReciter.value = reciter
+            _isPaused.value = false
             _isPlaying.value = true
             _currentlyPlayingAyah.value = surah to ayah
+            isAyahPlayerPrepared = false
             val mp = MediaPlayer().apply {
+                setWakeMode(appContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -812,7 +1014,10 @@ class AudioManagerHelper(context: Context) {
                 setDataSource(source)
                 setOnPreparedListener { player ->
                     if (mediaPlayer === player) {
-                        player.start()
+                        isAyahPlayerPrepared = true
+                        if (!_isPaused.value) {
+                            player.start()
+                        }
                         if (!hasLocal) onStreamedOnline?.invoke()
                     }
                 }
@@ -916,6 +1121,12 @@ class AudioManagerHelper(context: Context) {
                 return@launch
             }
 
+            if (engine.voice?.languageNotAr() == true) {
+                val resSa = engine.setLanguage(Locale("ar", "SA"))
+                if (resSa == TextToSpeech.LANG_MISSING_DATA || resSa == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine.setLanguage(Locale("ar"))
+                }
+            }
             selectedMaleVoice?.let { voice ->
                 if (engine.voice?.name != voice.name) {
                     engine.voice = voice
@@ -960,6 +1171,151 @@ class AudioManagerHelper(context: Context) {
                     fb?.invoke()
                 }
             }
+        }
+    }
+
+    private fun Voice.languageNotAr(): Boolean =
+        locale?.language?.equals("ar", ignoreCase = true) != true
+
+    fun speakEnglish(
+        text: String,
+        pitch: Float = 0.92f,
+        rate: Float = 0.94f,
+        isAlarm: Boolean = false,
+        playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH,
+        onFallbackIfUnavailable: (() -> Unit)? = null
+    ) {
+        stopAll()
+        pendingSpeechJob = scope.launch(Dispatchers.Main) {
+            _currentPlaybackKind.value = playbackKind
+            _isPlaying.value = true
+            val speechText = prepareEnglishSpeechText(text)
+            if (speechText.isEmpty()) {
+                markPlaybackStopped()
+                return@launch
+            }
+
+            // 1. Check neural cache or synthesize with natural male English voice (en-US-AndrewNeural)
+            val cached = neuralTtsClient.getCachedAudioFile(
+                text = speechText,
+                voice = NeuralArabicTtsClient.DEFAULT_ENGLISH_MALE_VOICE,
+                rate = NeuralArabicTtsClient.DEFAULT_ENGLISH_SPEECH_RATE
+            )
+            val audioFile: File? = cached ?: neuralTtsClient.synthesizeToCacheFile(
+                text = speechText,
+                voice = NeuralArabicTtsClient.DEFAULT_ENGLISH_MALE_VOICE,
+                rate = NeuralArabicTtsClient.DEFAULT_ENGLISH_SPEECH_RATE,
+                languageTag = "en-US"
+            )
+
+            if (!isActive) return@launch
+
+            if (audioFile != null && playCachedMp3File(audioFile, isAlarm, playbackKind)) {
+                return@launch
+            }
+
+            // 2. Offline fallback via Android local TextToSpeech in English
+            if (ttsState == TtsState.INITIALIZING) {
+                withTimeoutOrNull(3_200L) { ttsInitSignal.await() }
+            }
+            val engine = tts
+            if (engine == null || ttsState == TtsState.FAILED) {
+                if (onFallbackIfUnavailable != null) onFallbackIfUnavailable() else markPlaybackStopped()
+                return@launch
+            }
+            val enSupport = engine.setLanguage(Locale.US)
+            if (enSupport == TextToSpeech.LANG_MISSING_DATA || enSupport == TextToSpeech.LANG_NOT_SUPPORTED) {
+                if (onFallbackIfUnavailable != null) onFallbackIfUnavailable() else markPlaybackStopped()
+                return@launch
+            }
+
+            selectBestMaleEnglishVoice(engine)?.let { enVoice ->
+                if (engine.voice?.name != enVoice.name) {
+                    engine.voice = enVoice
+                }
+            }
+
+            val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
+            requestAudioFocus(usage, AudioAttributes.CONTENT_TYPE_SPEECH)
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(usage)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            engine.setPitch(pitch.coerceIn(0.84f, 1.0f))
+            engine.setSpeechRate(rate)
+            activeUtteranceFallback = onFallbackIfUnavailable
+            val uttId = "utt_en_${System.currentTimeMillis()}"
+            val res = engine.speak(speechText, TextToSpeech.QUEUE_FLUSH, Bundle(), uttId)
+            if (res != TextToSpeech.SUCCESS) {
+                activeUtteranceFallback = null
+                if (onFallbackIfUnavailable != null) onFallbackIfUnavailable() else markPlaybackStopped()
+                return@launch
+            }
+
+            ttsWatchdogJob = scope.launch(Dispatchers.Main) {
+                delay(3_500L)
+                if (activeUtteranceFallback != null) {
+                    val fb = activeUtteranceFallback
+                    activeUtteranceFallback = null
+                    fb?.invoke()
+                }
+            }
+        }
+    }
+
+    fun speakNatural(
+        text: String,
+        preferArabic: Boolean,
+        playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH
+    ) {
+        val arabicChars = text.count { it in '\u0600'..'\u06FF' }
+        val latinChars = text.count { it in 'a'..'z' || it in 'A'..'Z' }
+        val useArabic = when {
+            latinChars > arabicChars * 2 -> false
+            arabicChars > latinChars -> true
+            else -> preferArabic
+        }
+        if (useArabic) {
+            speakArabic(text, playbackKind = playbackKind)
+        } else {
+            speakEnglish(text, playbackKind = playbackKind)
+        }
+    }
+
+    private fun prepareEnglishSpeechText(raw: String): String {
+        return raw
+            .replace(Regex("[*_`#~]+"), " ")
+            .replace(Regex("\\[(.*?)\\]"), "$1")
+            .replace("﴿", " ")
+            .replace("﴾", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun selectBestMaleEnglishVoice(engine: TextToSpeech): Voice? {
+        return try {
+            val enVoices = engine.voices?.filter { v ->
+                v.locale?.language?.equals("en", ignoreCase = true) == true
+            }.orEmpty()
+            enVoices.maxByOrNull { v ->
+                val name = v.name.lowercase(Locale.US)
+                val features = v.features.orEmpty().joinToString(" ").lowercase(Locale.US)
+                var score = 0
+                if (v.locale?.country.equals("US", ignoreCase = true)) score += 10
+                if (name.contains("male") || name.contains("andrew") || name.contains("guy") ||
+                    name.contains("daniel") || name.contains("ryan") || name.contains("iom") ||
+                    features.contains("male")
+                ) score += 25
+                if (name.contains("female") || name.contains("aria") || name.contains("jenny") ||
+                    name.contains("samantha") || features.contains("female")
+                ) score -= 25
+                if (!v.isNetworkConnectionRequired) score += 5
+                score
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1084,11 +1440,14 @@ class AudioManagerHelper(context: Context) {
         } catch (_: Exception) {
         }
         _currentlyPlayingAyah.value = null
+        activeContinuousSession = null
         markPlaybackStopped()
     }
 
     private fun markPlaybackStopped() {
         _isPlaying.value = false
+        _isPaused.value = false
+        _isContinuousRecitation.value = false
         _currentPlaybackKind.value = AudioPlaybackKind.NONE
         abandonAudioFocus()
     }
@@ -1173,5 +1532,30 @@ class AudioManagerHelper(context: Context) {
     companion object {
         private const val MIN_VALID_MP3_BYTES = 16_384L
         private const val TWO_TAKBIRS_DURATION_MS = 12_500L
+        const val SALAWAT_SPEECH_TEXT = "اللَّهُمَّ صَلِّ، وَسَلِّمْ، وَبَارِكْ، عَلَىٰ نَبِيِّنَا مُحَمَّدٍ."
+
+        fun nextQuranAyah(surah: Int, ayah: Int): Pair<Int, Int>? {
+            val safeSurah = surah.coerceIn(1, 114)
+            val meta = QuranMetadata.surahByNumber(safeSurah)
+            return if (ayah < meta.ayahCount) {
+                safeSurah to (ayah + 1)
+            } else if (safeSurah < 114) {
+                (safeSurah + 1) to 1
+            } else {
+                null
+            }
+        }
+
+        fun previousQuranAyah(surah: Int, ayah: Int): Pair<Int, Int>? {
+            val safeSurah = surah.coerceIn(1, 114)
+            return if (ayah > 1) {
+                safeSurah to (ayah - 1)
+            } else if (safeSurah > 1) {
+                val prevMeta = QuranMetadata.surahByNumber(safeSurah - 1)
+                (safeSurah - 1) to prevMeta.ayahCount
+            } else {
+                null
+            }
+        }
     }
 }

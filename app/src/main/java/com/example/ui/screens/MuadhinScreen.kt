@@ -191,6 +191,15 @@ fun MuadhinScreen(
         }
     }
 
+    val salawatPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsPermGranted = granted
+        if (granted) {
+            viewModel.setSalawatSettings(true, prefs.salawatIntervalHours)
+        }
+    }
+
     // Request Android 13+ POST_NOTIFICATIONS and Battery Optimization bypass on first install
     LaunchedEffect(prefs.notificationsEnabled) {
         notificationsPermGranted = checkPostNotificationsGranted()
@@ -352,6 +361,24 @@ fun MuadhinScreen(
                             viewModel.setNotificationsEnabled(enabled)
                         }
                     },
+                    onToggleSalawat = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                salawatPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.setSalawatSettings(true, prefs.salawatIntervalHours)
+                            }
+                        } else {
+                            viewModel.setSalawatSettings(enabled, prefs.salawatIntervalHours)
+                        }
+                    },
+                    onSelectSalawatInterval = { hours ->
+                        viewModel.setSalawatSettings(prefs.salawatReminderEnabled, hours)
+                    },
+                    onTestSalawat = { viewModel.testSalawatAlert() },
                     onSelectCity = { viewModel.selectCity(it) },
                     onSelectMethod = { viewModel.setCalculationMethod(it) },
                     onSelectMadhab = { viewModel.setAsrMadhab(it) }
@@ -830,6 +857,9 @@ private fun PrayerHeroCard(
     onTestAdhan: () -> Unit,
     onStopAudio: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
+    onToggleSalawat: (Boolean) -> Unit,
+    onSelectSalawatInterval: (Int) -> Unit,
+    onTestSalawat: () -> Unit,
     onSelectCity: (CityInfo) -> Unit,
     onSelectMethod: (CalculationMethod) -> Unit,
     onSelectMadhab: (AsrMadhab) -> Unit
@@ -1109,6 +1139,75 @@ private fun PrayerHeroCard(
                                 if (isAudioPlaying) strings.stopAudio else strings.testAdhan,
                                 color = Color.White
                             )
+                        }
+                    }
+
+                    // Sub-card 2b: Salawat Audio Reminder (1..10 hours)
+                    SettingsSubCard(title = strings.salawatReminderTitle) {
+                        Text(
+                            text = strings.salawatPhraseDisplay,
+                            fontFamily = if (isArabic) AmiriFontFamily else null,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.salawatEnableLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = prefs.salawatReminderEnabled,
+                                onCheckedChange = onToggleSalawat,
+                                modifier = Modifier.testTag("salawat_toggle_switch")
+                            )
+                        }
+                        Text(
+                            text = strings.salawatIntervalLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            (1..10).forEach { hrs ->
+                                val label = if (isArabic) {
+                                    when (hrs) {
+                                        1 -> "كل ساعة"
+                                        2 -> "كل ساعتين"
+                                        else -> "كل $hrs ساعات"
+                                    }
+                                } else {
+                                    if (hrs == 1) "Every 1 hr" else "Every $hrs hrs"
+                                }
+                                FilterChip(
+                                    selected = prefs.salawatIntervalHours == hrs,
+                                    onClick = { onSelectSalawatInterval(hrs) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("salawat_interval_$hrs")
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { if (isAudioPlaying) onStopAudio() else onTestSalawat() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("salawat_test_button")
+                        ) {
+                            Icon(
+                                if (isAudioPlaying) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (isAudioPlaying) strings.stopAudio else strings.salawatTestAudio)
                         }
                     }
 

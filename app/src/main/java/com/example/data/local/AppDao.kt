@@ -29,7 +29,36 @@ interface AyahDao {
     @Query("SELECT COUNT(*) FROM ayahs WHERE pageNumber = :page")
     suspend fun getPageAyahCount(page: Int): Int
 
-    @Query("SELECT * FROM ayahs WHERE textSimple LIKE '%' || :query || '%' OR textUthmani LIKE '%' || :query || '%' LIMIT 50")
+    @Query("SELECT COUNT(*) FROM ayahs WHERE pageNumber = :page AND textEn = ''")
+    suspend fun getPageMissingEnglishCount(page: Int): Int
+
+    @Query("SELECT COUNT(*) FROM ayahs WHERE surahNumber = :surahNumber")
+    suspend fun getSurahAyahCount(surahNumber: Int): Int
+
+    @Query("SELECT COUNT(*) FROM ayahs WHERE surahNumber = :surahNumber AND textEn = ''")
+    suspend fun getSurahMissingEnglishCount(surahNumber: Int): Int
+
+    @Query("UPDATE ayahs SET textEn = :textEn WHERE surahNumber = :surahNumber AND ayahNumber = :ayahNumber")
+    suspend fun updateEnglishText(surahNumber: Int, ayahNumber: Int, textEn: String)
+
+    @Query(
+        """
+        UPDATE ayahs SET
+            textEn = CASE WHEN :textEn != '' THEN :textEn ELSE textEn END,
+            tafsirMuyassarEn = CASE WHEN :tafsirMuyassarEn != '' THEN :tafsirMuyassarEn ELSE tafsirMuyassarEn END,
+            tafsirTantawiEn = CASE WHEN :tafsirTantawiEn != '' THEN :tafsirTantawiEn ELSE tafsirTantawiEn END
+        WHERE surahNumber = :surahNumber AND ayahNumber = :ayahNumber
+        """
+    )
+    suspend fun updateEnglishFields(
+        surahNumber: Int,
+        ayahNumber: Int,
+        textEn: String,
+        tafsirMuyassarEn: String,
+        tafsirTantawiEn: String
+    )
+
+    @Query("SELECT * FROM ayahs WHERE textSimple LIKE '%' || :query || '%' OR textUthmani LIKE '%' || :query || '%' OR LOWER(textEn) LIKE '%' || LOWER(:query) || '%' LIMIT 50")
     suspend fun searchAyahs(query: String): List<AyahEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

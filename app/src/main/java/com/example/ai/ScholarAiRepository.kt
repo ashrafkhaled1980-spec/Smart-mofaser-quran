@@ -144,6 +144,70 @@ class ScholarAiRepository {
         return null
     }
 
+    private val englishTafsirCache = ConcurrentHashMap<String, String>()
+
+    suspend fun generateEnglishTafsir(
+        surahNumber: Int,
+        surahNameEn: String,
+        ayahNumber: Int,
+        englishTranslation: String,
+        arabicTafsirReference: String,
+        tafsirStyleLabel: String,
+        customApiKey: String = ""
+    ): String? {
+        val cacheKey = "$surahNumber:$ayahNumber:$tafsirStyleLabel"
+        englishTafsirCache[cacheKey]?.let { return it }
+
+        val cleanRef = arabicTafsirReference.trim()
+        val prompt = buildString {
+            append("Translate and explain the following authentic Quranic Tafsir ($tafsirStyleLabel) ")
+            append("for Surah $surahNameEn ($surahNumber:$ayahNumber) into clear, dignified, fluent English ")
+            append("in 2 to 4 natural sentences suitable for reading and spoken audio narration. ")
+            append("Do not use markdown, asterisks, bullet points, or brackets—return plain prose only.\n")
+            if (englishTranslation.isNotBlank()) {
+                append("Verse meaning: $englishTranslation\n")
+            }
+            if (cleanRef.isNotBlank()) {
+                append("Arabic Tafsir ($tafsirStyleLabel): $cleanRef")
+            }
+        }
+
+        val key = customApiKey.trim()
+        val generated = try {
+            if (key.isNotEmpty()) {
+                withTimeoutOrNull(8_000L) {
+                    generateGeminiRestUnaryWithInstruction(
+                        apiKey = key,
+                        modelId = "gemini-3.5-flash-lite",
+                        prompt = prompt
+                    )
+                }
+            } else {
+                val tokenResult = withTimeoutOrNull(2_000L) {
+                    awaitTask(FirebaseAppCheck.getInstance().getAppCheckToken(false))
+                }
+                if (tokenResult == null || tokenResult.token.isBlank()) {
+                    null
+                } else {
+                    withTimeoutOrNull(8_000L) {
+                        diacritizeModel.generateContent(prompt).text
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "English Tafsir generation failed: ${e.message}")
+            null
+        }?.trim()
+
+        if (!generated.isNullOrBlank()) {
+            englishTafsirCache[cacheKey] = generated
+            return generated
+        }
+        return null
+    }
+
     private suspend fun generateGeminiRestUnaryWithInstruction(
         apiKey: String,
         modelId: String,

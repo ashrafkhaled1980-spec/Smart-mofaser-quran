@@ -17,7 +17,10 @@ data class AyahEntity(
     val textUthmani: String,
     val textSimple: String,
     val tafsirMuyassar: String,
-    val tafsirTantawi: String
+    val tafsirTantawi: String,
+    val textEn: String = "",
+    val tafsirMuyassarEn: String = "",
+    val tafsirTantawiEn: String = ""
 )
 
 @Entity(tableName = "bookmarks")

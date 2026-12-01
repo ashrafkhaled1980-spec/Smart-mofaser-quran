@@ -44,6 +44,22 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
         withContext(Dispatchers.IO) {
             if (ayahDao.getTotalAyahCount() == 0) {
                 ayahDao.insertAll(QuranStarterData.starterAyahs)
+                return@withContext
+            }
+            // Non-destructive backfill for upgraded installs so starter Surahs always have English text & tafsirs
+            for (seed in QuranStarterData.starterAyahs) {
+                val existing = ayahDao.getAyah(seed.surahNumber, seed.ayahNumber)
+                if (existing != null &&
+                    (existing.textEn.isBlank() || existing.tafsirMuyassarEn.isBlank() || existing.tafsirTantawiEn.isBlank())
+                ) {
+                    ayahDao.updateEnglishFields(
+                        surahNumber = seed.surahNumber,
+                        ayahNumber = seed.ayahNumber,
+                        textEn = seed.textEn,
+                        tafsirMuyassarEn = seed.tafsirMuyassarEn,
+                        tafsirTantawiEn = seed.tafsirTantawiEn
+                    )
+                }
             }
         }
     }
@@ -51,23 +67,34 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
     suspend fun fetchPageIfMissing(page: Int) {
         withContext(Dispatchers.IO) {
             try {
-                if (ayahDao.getPageAyahCount(page) > 0) return@withContext
+                val count = ayahDao.getPageAyahCount(page)
+                if (count > 0) {
+                    if (ayahDao.getPageMissingEnglishCount(page) > 0) {
+                        fetchEnglishForPageIfMissing(page)
+                    }
+                    return@withContext
+                }
+
                 val urlUthmani = "https://api.alquran.cloud/v1/page/$page/quran-uthmani"
                 val urlMuyassar = "https://api.alquran.cloud/v1/page/$page/ar.muyassar"
                 val urlWaseet = "https://api.alquran.cloud/v1/page/$page/ar.waseet"
+                val urlSahihEn = "https://api.alquran.cloud/v1/page/$page/en.sahih"
 
                 coroutineScope {
                     val uDeferred = async { fetchJsonString(urlUthmani) }
                     val mDeferred = async { fetchJsonString(urlMuyassar) }
                     val wDeferred = async { fetchJsonString(urlWaseet) }
+                    val enDeferred = async { fetchJsonString(urlSahihEn) }
 
                     val uStr = uDeferred.await() ?: return@coroutineScope
                     val mStr = mDeferred.await()
                     val wStr = wDeferred.await()
+                    val enStr = enDeferred.await()
 
                     val uAyahs = JSONObject(uStr).getJSONObject("data").getJSONArray("ayahs")
                     val mMap = parsePageAyahMap(mStr)
                     val wMap = parsePageAyahMap(wStr)
+                    val enMap = parsePageAyahMap(enStr)
 
                     val entities = mutableListOf<AyahEntity>()
                     for (i in 0 until uAyahs.length()) {
@@ -90,7 +117,8 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
                                 },
                                 tafsirTantawi = wMap[key].orEmpty().ifBlank {
                                     "التفسير الوسيط لطنطاوي غير متوفر لهذه الآية حالياً."
-                                }
+                                },
+                                textEn = enMap[key].orEmpty()
                             )
                         )
                     }
@@ -100,6 +128,50 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Page $page fetch skipped/failed: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun fetchEnglishForPageIfMissing(page: Int) {
+        withContext(Dispatchers.IO) {
+            try {
+                if (ayahDao.getPageAyahCount(page) == 0) {
+                    fetchPageIfMissing(page)
+                    return@withContext
+                }
+                if (ayahDao.getPageMissingEnglishCount(page) == 0) return@withContext
+                val enStr = fetchJsonString("https://api.alquran.cloud/v1/page/$page/en.sahih") ?: return@withContext
+                val enMap = parsePageAyahMap(enStr)
+                for ((key, textEn) in enMap) {
+                    if (textEn.isBlank()) continue
+                    val parts = key.split(":")
+                    val s = parts.getOrNull(0)?.toIntOrNull() ?: continue
+                    val a = parts.getOrNull(1)?.toIntOrNull() ?: continue
+                    ayahDao.updateEnglishText(s, a, textEn)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "English page $page backfill failed: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun fetchEnglishForSurahIfMissing(surahNumber: Int) {
+        withContext(Dispatchers.IO) {
+            try {
+                val surahCount = ayahDao.getSurahAyahCount(surahNumber)
+                if (surahCount == 0 || ayahDao.getSurahMissingEnglishCount(surahNumber) == 0) return@withContext
+                val enStr = fetchJsonString("https://api.alquran.cloud/v1/surah/$surahNumber/en.sahih") ?: return@withContext
+                val ayahs = JSONObject(enStr).getJSONObject("data").getJSONArray("ayahs")
+                for (i in 0 until ayahs.length()) {
+                    val obj = ayahs.getJSONObject(i)
+                    val ayahNum = obj.getInt("numberInSurah")
+                    val textEn = obj.optString("text", "")
+                    if (textEn.isNotBlank()) {
+                        ayahDao.updateEnglishText(surahNumber, ayahNum, textEn)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "English surah $surahNumber backfill failed: ${e.message}")
             }
         }
     }
@@ -115,23 +187,30 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
                     ?: throw IllegalStateException("تعذر الاتصال لتحميل النص القرآني")
 
                 _downloadState.value = OfflineDownloadState.Downloading(
-                    35, "جارٍ تحميل التفسير الميسر...", "Downloading Tafsir Al-Muyassar..."
+                    26, "جارٍ تحميل التفسير الميسر...", "Downloading Tafsir Al-Muyassar..."
                 )
                 val muyassarJson = fetchJsonString("https://api.alquran.cloud/v1/quran/ar.muyassar")
                     ?: throw IllegalStateException("تعذر تحميل التفسير الميسر")
 
                 _downloadState.value = OfflineDownloadState.Downloading(
-                    65, "جارٍ تحميل التفسير الوسيط لطنطاوي...", "Downloading Tafsir Al-Wasit (Tantawi)..."
+                    48, "جارٍ تحميل التفسير الوسيط لطنطاوي...", "Downloading Tafsir Al-Wasit (Tantawi)..."
                 )
                 val waseetJson = fetchJsonString("https://api.alquran.cloud/v1/quran/ar.waseet")
                     ?: throw IllegalStateException("تعذر تحميل التفسير الوسيط لطنطاوي")
 
                 _downloadState.value = OfflineDownloadState.Downloading(
-                    82, "جارٍ حفظ 604 صفحة محلياً في قاعدة البيانات...", "Saving 604 pages locally..."
+                    68, "جارٍ تحميل الترجمة الإنجليزية للمصحف...", "Downloading English Quran (Sahih International)..."
+                )
+                val englishJson = fetchJsonString("https://api.alquran.cloud/v1/quran/en.sahih")
+
+                _downloadState.value = OfflineDownloadState.Downloading(
+                    84, "جارٍ حفظ 604 صفحة محلياً في قاعدة البيانات...", "Saving 604 pages locally..."
                 )
 
                 val muyassarMap = parseFullQuranMap(muyassarJson)
                 val waseetMap = parseFullQuranMap(waseetJson)
+                val englishMap = if (!englishJson.isNullOrBlank()) parseFullQuranMap(englishJson) else emptyMap()
+                val starterByKey = QuranStarterData.starterAyahs.associateBy { "${it.surahNumber}:${it.ayahNumber}" }
 
                 val surahsArr = JSONObject(uthmaniJson).getJSONObject("data").getJSONArray("surahs")
                 val batch = mutableListOf<AyahEntity>()
@@ -146,6 +225,7 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
                         val juzNum = aObj.optInt("juz", 1).coerceIn(1, 30)
                         val textUthmani = aObj.getString("text")
                         val key = "$surahNum:$ayahNum"
+                        val seed = starterByKey[key]
                         batch.add(
                             AyahEntity(
                                 surahNumber = surahNum,
@@ -155,7 +235,10 @@ class QuranOfflineSyncRepository(private val ayahDao: AyahDao) {
                                 textUthmani = textUthmani,
                                 textSimple = ArabicNormalizer.stripDiacritics(textUthmani),
                                 tafsirMuyassar = muyassarMap[key].orEmpty(),
-                                tafsirTantawi = waseetMap[key].orEmpty()
+                                tafsirTantawi = waseetMap[key].orEmpty(),
+                                textEn = englishMap[key].orEmpty().ifBlank { seed?.textEn.orEmpty() },
+                                tafsirMuyassarEn = seed?.tafsirMuyassarEn.orEmpty(),
+                                tafsirTantawiEn = seed?.tafsirTantawiEn.orEmpty()
                             )
                         )
                         if (batch.size >= 600) {

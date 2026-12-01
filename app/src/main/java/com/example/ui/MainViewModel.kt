@@ -51,6 +51,9 @@ import com.example.data.seed.CitiesData
 import com.example.data.seed.QuranMetadata
 import com.example.notifications.AdhkarAlarmScheduler
 import com.example.notifications.PrayerAlarmScheduler
+import com.example.notifications.QuranRecitationService
+import com.example.notifications.SalawatAlarmScheduler
+import com.example.util.AppAudioHub
 import com.example.util.ArabicNormalizer
 import com.example.util.AudioManagerHelper
 import com.example.util.PrayerTimeCalculator
@@ -157,10 +160,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefsRepo = UserPreferencesRepository(application)
     private val syncRepo = QuranOfflineSyncRepository(ayahDao)
-    private val recitationRepo = RecitationOfflineRepository(application)
+    private val recitationRepo = AppAudioHub.getRecitationRepo(application)
     private val nearbyMosquesRepo = NearbyMosquesRepository()
     private val scholarRepo = ScholarAiRepository()
-    val audioHelper = AudioManagerHelper(application).apply {
+    val audioHelper = AppAudioHub.getAudioHelper(application).apply {
         speechDiacritizer = { text ->
             val key = prefs.value.customGeminiApiKey.ifBlank {
                 prefsRepo.prefsFlow.first().customGeminiApiKey
@@ -229,9 +232,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val currentlyPlayingAyah: StateFlow<Pair<Int, Int>?> = audioHelper.currentlyPlayingAyah
+    val isAudioPaused: StateFlow<Boolean> = audioHelper.isPaused
+    val isContinuousRecitation: StateFlow<Boolean> = audioHelper.isContinuousRecitation
 
     private val _recitationStatusMessage = MutableStateFlow<String?>(null)
     val recitationStatusMessage: StateFlow<String?> = _recitationStatusMessage.asStateFlow()
+
+    private val _generatingEnglishTafsirKeys = MutableStateFlow<Set<String>>(emptySet())
+    val generatingEnglishTafsirKeys: StateFlow<Set<String>> = _generatingEnglishTafsirKeys.asStateFlow()
+
+    private var tafsirSpeechJob: kotlinx.coroutines.Job? = null
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = bookmarkDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -314,6 +324,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         var cleanedEmulatorPlaceholder = false
+        var prefetchedSalawat = false
         viewModelScope.launch {
             prefs.collect { p ->
                 if (!cleanedEmulatorPlaceholder && isRunningOnEmulator() && isAccidentalEmulatorCity(p.selectedCity)) {
@@ -322,10 +333,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@collect
                 }
                 cleanedEmulatorPlaceholder = true
+                audioHelper.preferArabicUi = (p.language == AppLanguage.AR)
                 PrayerAlarmScheduler.scheduleUpcomingAlarms(getApplication(), p)
                 audioHelper.prefetchVoice(p.muadhinVoice)
+                if (p.salawatReminderEnabled && !prefetchedSalawat) {
+                    prefetchedSalawat = true
+                    audioHelper.prefetchSalawat()
+                }
             }
         }
+        viewModelScope.launch {
+            audioHelper.currentlyPlayingAyah
+                .collect { pair ->
+                    val (surah, ayah) = pair ?: return@collect
+                    if (audioHelper.isContinuousRecitation.value) {
+                        syncUiToPlayingAyah(surah, ayah)
+                    }
+                }
+        }
+    }
+
+    private suspend fun syncUiToPlayingAyah(surah: Int, ayah: Int) {
+        if (_currentStudySurah.value != surah) {
+            _currentStudySurah.value = surah
+        }
+        var entity = ayahDao.getAyah(surah, ayah)
+        if (entity == null) {
+            val surahStartPage = QuranMetadata.surahByNumber(surah).startPage
+            val currentPage = _currentMushafPage.value
+            val currentPageSurah = QuranMetadata.surahForPage(currentPage).number
+            if (surah == currentPageSurah || surah == currentPageSurah + 1) {
+                syncRepo.fetchPageIfMissing((currentPage + 1).coerceIn(1, 604))
+            }
+            syncRepo.fetchPageIfMissing(surahStartPage)
+            entity = ayahDao.getAyah(surah, ayah)
+        }
+        val targetPage = entity?.pageNumber ?: run {
+            val curPageSurah = QuranMetadata.surahForPage(_currentMushafPage.value).number
+            if (surah != curPageSurah) QuranMetadata.surahByNumber(surah).startPage else _currentMushafPage.value
+        }
+        if (_currentMushafPage.value != targetPage) {
+            _currentMushafPage.value = targetPage
+        }
+        prefsRepo.setLastReadPosition(surah, ayah, targetPage)
     }
 
     fun selectTab(tab: AppTab) {
@@ -336,6 +386,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val next = if (prefs.value.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR
             prefsRepo.setLanguage(next)
+            if (next == AppLanguage.EN) {
+                launch { syncRepo.fetchEnglishForPageIfMissing(_currentMushafPage.value) }
+                launch { syncRepo.fetchEnglishForSurahIfMissing(_currentStudySurah.value) }
+            }
         }
     }
 
@@ -825,6 +879,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeTab.value = AppTab.MUSHAF
         viewModelScope.launch {
             syncRepo.fetchPageIfMissing(safePage)
+            if (prefs.value.language == AppLanguage.EN) {
+                syncRepo.fetchEnglishForPageIfMissing(safePage)
+            }
             val surah = QuranMetadata.surahForPage(safePage)
             prefsRepo.setLastReadPosition(surah.number, 1, safePage)
         }
@@ -836,6 +893,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val meta = QuranMetadata.surahByNumber(safe)
         viewModelScope.launch {
             syncRepo.fetchPageIfMissing(meta.startPage)
+            if (prefs.value.language == AppLanguage.EN) {
+                syncRepo.fetchEnglishForSurahIfMissing(safe)
+            }
+        }
+    }
+
+    fun ensureEnglishForPage(page: Int) {
+        viewModelScope.launch {
+            syncRepo.fetchEnglishForPageIfMissing(page.coerceIn(1, 604))
+        }
+    }
+
+    fun ensureEnglishForSurah(surahNumber: Int) {
+        viewModelScope.launch {
+            syncRepo.fetchEnglishForSurahIfMissing(surahNumber.coerceIn(1, 114))
+        }
+    }
+
+    fun ensureEnglishTafsir(ayah: AyahEntity, tafsirType: TafsirType) {
+        viewModelScope.launch {
+            resolveOrGenerateEnglishTafsir(ayah, tafsirType)
+        }
+    }
+
+    private suspend fun resolveOrGenerateEnglishTafsir(ayah: AyahEntity, tafsirType: TafsirType): String {
+        val existing = if (tafsirType == TafsirType.MUYASSAR) {
+            ayah.tafsirMuyassarEn
+        } else {
+            ayah.tafsirTantawiEn
+        }
+        if (existing.isNotBlank()) return existing
+
+        val dbAyah = ayahDao.getAyah(ayah.surahNumber, ayah.ayahNumber)
+        val cachedInDb = dbAyah?.let {
+            if (tafsirType == TafsirType.MUYASSAR) it.tafsirMuyassarEn else it.tafsirTantawiEn
+        }.orEmpty()
+        if (cachedInDb.isNotBlank()) return cachedInDb
+
+        val key = "${ayah.surahNumber}:${ayah.ayahNumber}:${tafsirType.name}"
+        if (_generatingEnglishTafsirKeys.value.contains(key)) {
+            return dbAyah?.textEn?.ifBlank { ayah.textEn }.orEmpty()
+        }
+
+        _generatingEnglishTafsirKeys.value = _generatingEnglishTafsirKeys.value + key
+        return try {
+            val surahMeta = QuranMetadata.surahByNumber(ayah.surahNumber)
+            val arabicRef = if (tafsirType == TafsirType.MUYASSAR) ayah.tafsirMuyassar else ayah.tafsirTantawi
+            val styleLabel = if (tafsirType == TafsirType.MUYASSAR) "Tafsir Al-Muyassar" else "Tafsir Al-Wasit by Tantawi"
+            val enTranslation = (dbAyah?.textEn?.takeIf { it.isNotBlank() } ?: ayah.textEn)
+            val apiKey = prefs.value.customGeminiApiKey.ifBlank {
+                prefsRepo.prefsFlow.first().customGeminiApiKey
+            }
+            val generated = scholarRepo.generateEnglishTafsir(
+                surahNumber = ayah.surahNumber,
+                surahNameEn = surahMeta.nameEn,
+                ayahNumber = ayah.ayahNumber,
+                englishTranslation = enTranslation,
+                arabicTafsirReference = arabicRef,
+                tafsirStyleLabel = styleLabel,
+                customApiKey = apiKey
+            )
+            if (!generated.isNullOrBlank()) {
+                ayahDao.updateEnglishFields(
+                    surahNumber = ayah.surahNumber,
+                    ayahNumber = ayah.ayahNumber,
+                    textEn = enTranslation,
+                    tafsirMuyassarEn = if (tafsirType == TafsirType.MUYASSAR) generated else "",
+                    tafsirTantawiEn = if (tafsirType == TafsirType.TANTAWI) generated else ""
+                )
+                generated
+            } else {
+                if (enTranslation.isNotBlank()) {
+                    "Surah ${surahMeta.nameEn}, Ayah ${ayah.ayahNumber}. $enTranslation"
+                } else {
+                    "English commentary for Surah ${surahMeta.nameEn}, Ayah ${ayah.ayahNumber}."
+                }
+            }
+        } finally {
+            _generatingEnglishTafsirKeys.value = _generatingEnglishTafsirKeys.value - key
+        }
+    }
+
+    fun speakTafsirForAyah(ayah: AyahEntity, tafsirType: TafsirType, isArabic: Boolean) {
+        tafsirSpeechJob?.cancel()
+        if (isArabic) {
+            val arabicBody = if (tafsirType == TafsirType.MUYASSAR) {
+                ayah.tafsirMuyassar
+            } else {
+                ayah.tafsirTantawi
+            }.ifBlank { ayah.textUthmani }
+            audioHelper.speakArabic(arabicBody)
+        } else {
+            tafsirSpeechJob = viewModelScope.launch {
+                val surahMeta = QuranMetadata.surahByNumber(ayah.surahNumber)
+                val englishTafsir = resolveOrGenerateEnglishTafsir(ayah, tafsirType)
+                val spoken = if (englishTafsir.startsWith("Surah ", ignoreCase = true)) {
+                    englishTafsir
+                } else {
+                    "Surah ${surahMeta.nameEn}, Ayah ${ayah.ayahNumber}. $englishTafsir"
+                }
+                audioHelper.speakEnglish(spoken)
+            }
         }
     }
 
@@ -920,6 +1079,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setSalawatSettings(enabled: Boolean, intervalHours: Int) {
+        val safeHours = intervalHours.coerceIn(1, 10)
+        viewModelScope.launch {
+            prefsRepo.setSalawatSettings(enabled, safeHours)
+            SalawatAlarmScheduler.scheduleSalawatAlarm(
+                getApplication(),
+                prefs.value.copy(
+                    salawatReminderEnabled = enabled,
+                    salawatIntervalHours = safeHours
+                )
+            )
+            if (enabled) {
+                audioHelper.prefetchSalawat()
+            }
+        }
+    }
+
+    fun testSalawatAlert() {
+        audioHelper.playSalawatNatural()
+    }
+
     fun playDhikr(dhikr: com.example.data.model.DhikrItem) {
         audioHelper.playDhikrNatural(dhikr)
     }
@@ -947,32 +1127,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _recitationStatusMessage.value = msg
             }
         )
+        QuranRecitationService.syncForeground(getApplication())
     }
 
     fun playAyahList(ayahs: List<AyahEntity>, startFromAyah: AyahEntity? = null) {
-        if (ayahs.isEmpty()) return
-        val startIdx = if (startFromAyah != null) {
-            ayahs.indexOfFirst {
-                it.surahNumber == startFromAyah.surahNumber && it.ayahNumber == startFromAyah.ayahNumber
-            }.coerceAtLeast(0)
-        } else {
-            0
-        }
-        val queue = ayahs.drop(startIdx).map {
-            AudioManagerHelper.AyahPlayItem(it.surahNumber, it.ayahNumber, it.textUthmani)
-        }
+        val startTarget = startFromAyah ?: ayahs.firstOrNull()
+        val startSurah = startTarget?.surahNumber ?: _currentStudySurah.value
+        val startAyah = startTarget?.ayahNumber ?: 1
+        playContinuousFrom(startSurah, startAyah)
+    }
+
+    fun playContinuousFrom(startSurah: Int, startAyah: Int) {
         val reciter = prefs.value.selectedReciter
-        audioHelper.playAyahSequence(
-            items = queue,
+        audioHelper.playContinuousQuran(
+            startSurah = startSurah,
+            startAyah = startAyah,
             reciter = reciter,
             fileResolver = { s, a -> recitationRepo.cachedFileOrNull(reciter, s, a) },
             onAyahStreamedOnline = { s, a ->
                 recitationRepo.cacheAyahInBackground(reciter, s, a)
             },
+            onPrefetchNext = { ns, na ->
+                recitationRepo.cacheAyahInBackground(reciter, ns, na)
+            },
             onError = { msg ->
                 _recitationStatusMessage.value = msg
             }
         )
+        QuranRecitationService.syncForeground(getApplication())
+    }
+
+    fun pauseOrResumeRecitation() {
+        audioHelper.toggleRecitationPauseResume()
+    }
+
+    fun skipToNextAyah() {
+        audioHelper.skipToNextQuranAyah()
+    }
+
+    fun skipToPreviousAyah() {
+        audioHelper.skipToPreviousQuranAyah()
+    }
+
+    fun stopRecitation() {
+        audioHelper.stopAll()
     }
 
     fun downloadPageRecitation(
@@ -1110,7 +1308,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Cross-screen jumps from Mushaf
     fun askScholarAboutAyah(ayah: AyahEntity) {
         val surah = QuranMetadata.surahByNumber(ayah.surahNumber)
-        _scholarAyahContext.value = "سورة ${surah.nameAr} (${ayah.surahNumber}:${ayah.ayahNumber}): ${ayah.textUthmani}"
+        val isArabic = prefs.value.language == AppLanguage.AR
+        _scholarAyahContext.value = if (isArabic) {
+            "سورة ${surah.nameAr} (${ayah.surahNumber}:${ayah.ayahNumber}): ${ayah.textUthmani}"
+        } else {
+            "Surah ${surah.nameEn} (${ayah.surahNumber}:${ayah.ayahNumber}): ${ayah.textEn.ifBlank { ayah.textUthmani }}"
+        }
         _activeTab.value = AppTab.AI_SCHOLAR
     }
 
@@ -1120,12 +1323,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openAyahInStudio(ayah: AyahEntity, tafsirType: TafsirType) {
         val surah = QuranMetadata.surahByNumber(ayah.surahNumber)
-        _studioAyahText.value = ayah.textUthmani
-        _studioSurahBadge.value = "سورة ${surah.nameAr} • آية ${ayah.ayahNumber}"
-        _studioTafsirSnippet.value = if (tafsirType == TafsirType.MUYASSAR) {
-            ayah.tafsirMuyassar
+        val isArabic = prefs.value.language == AppLanguage.AR
+        _studioAyahText.value = if (isArabic) ayah.textUthmani else ayah.textEn.ifBlank { ayah.textUthmani }
+        _studioSurahBadge.value = if (isArabic) {
+            "سورة ${surah.nameAr} • آية ${ayah.ayahNumber}"
         } else {
-            ayah.tafsirTantawi
+            "Surah ${surah.nameEn} • Ayah ${ayah.ayahNumber}"
+        }
+        _studioTafsirSnippet.value = if (isArabic) {
+            if (tafsirType == TafsirType.MUYASSAR) ayah.tafsirMuyassar else ayah.tafsirTantawi
+        } else {
+            if (tafsirType == TafsirType.MUYASSAR) {
+                ayah.tafsirMuyassarEn.ifBlank { ayah.textEn }
+            } else {
+                ayah.tafsirTantawiEn.ifBlank { ayah.textEn }
+            }
         }
         _activeTab.value = AppTab.AYAH_STUDIO
     }
@@ -1255,7 +1467,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        audioHelper.release()
+        // Keep AppAudioHub alive across activity recreations/backgrounding so QuranRecitationService keeps playing
         super.onCleared()
     }
 }

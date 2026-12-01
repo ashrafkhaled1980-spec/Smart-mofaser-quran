@@ -20,6 +20,7 @@ import com.example.R
 import com.example.data.model.AdhanFormat
 import com.example.data.model.MuadhinVoice
 import com.example.data.model.PrayerType
+import com.example.util.AppAudioHub
 import com.example.util.AudioManagerHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,7 +109,7 @@ class AdhanForegroundService : Service() {
         acquireServiceWakeLock(maxDurationMs + 10_000L)
 
         if (audioHelper == null) {
-            audioHelper = AudioManagerHelper(this)
+            audioHelper = AppAudioHub.getAudioHelper(applicationContext)
         }
         val helper = audioHelper!!
 
@@ -196,7 +197,9 @@ class AdhanForegroundService : Service() {
         hardwareButtonReceiver = null
         monitorJob?.cancel()
         serviceScope.cancel()
-        audioHelper?.release()
+        if (audioHelper?.isAdhanOrPreAlertPlaying() == true) {
+            audioHelper?.stopAll()
+        }
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
