@@ -20,6 +20,10 @@ val AmiriFontFamily = FontFamily(
     Font(R.font.amiri, FontWeight.Bold)
 )
 
+val UthmanicHafsFontFamily = FontFamily(
+    Font(R.font.uthmanic_hafs, FontWeight.Normal)
+)
+
 val AppTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = AmiriFontFamily,
