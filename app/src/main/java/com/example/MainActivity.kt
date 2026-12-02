@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,8 +83,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             activeViewModel = viewModel
-            if (intent?.getBooleanExtra(com.example.notifications.QuranRecitationService.EXTRA_OPEN_MUSHAF, false) == true) {
-                viewModel.selectTab(AppTab.MUSHAF)
+            LaunchedEffect(Unit) {
+                applyLaunchIntent(viewModel, intent)
             }
             val prefs by viewModel.prefs.collectAsStateWithLifecycle()
             val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
@@ -164,9 +165,29 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         configureAppCheck(this, intent)
-        if (intent.getBooleanExtra(com.example.notifications.QuranRecitationService.EXTRA_OPEN_MUSHAF, false)) {
-            activeViewModel?.selectTab(AppTab.MUSHAF)
+        activeViewModel?.let { applyLaunchIntent(it, intent) }
+    }
+
+    private fun applyLaunchIntent(viewModel: MainViewModel, launchIntent: android.content.Intent?) {
+        if (launchIntent == null) return
+        if (launchIntent.getBooleanExtra(com.example.notifications.QuranRecitationService.EXTRA_OPEN_MUSHAF, false)) {
+            launchIntent.removeExtra(com.example.notifications.QuranRecitationService.EXTRA_OPEN_MUSHAF)
+            viewModel.selectTab(AppTab.MUSHAF)
+            return
         }
+        val tabRoute = launchIntent.getStringExtra(EXTRA_OPEN_TAB) ?: return
+        launchIntent.removeExtra(EXTRA_OPEN_TAB)
+        val targetTab = AppTab.entries.find { it.route == tabRoute } ?: return
+        if (targetTab == AppTab.MUSHAF) {
+            val page = launchIntent.getIntExtra(EXTRA_OPEN_MUSHAF_PAGE, -1)
+            launchIntent.removeExtra(EXTRA_OPEN_MUSHAF_PAGE)
+            if (page in 1..604) {
+                viewModel.setMushafStudyMode(false)
+                viewModel.openPageInMushaf(page)
+                return
+            }
+        }
+        viewModel.selectTab(targetTab)
     }
 
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
@@ -180,6 +201,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "extra_open_tab"
+        const val EXTRA_OPEN_MUSHAF_PAGE = "extra_open_mushaf_page"
     }
 }
 

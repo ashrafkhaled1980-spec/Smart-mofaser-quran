@@ -127,6 +127,12 @@ class AudioManagerHelper(context: Context) {
     private val _currentPlaybackKind = MutableStateFlow(AudioPlaybackKind.NONE)
     val currentPlaybackKind: StateFlow<AudioPlaybackKind> = _currentPlaybackKind.asStateFlow()
 
+    private val _activeSpeechId = MutableStateFlow<String?>(null)
+    val activeSpeechId: StateFlow<String?> = _activeSpeechId.asStateFlow()
+
+    @Volatile
+    private var activeUtteranceId: String? = null
+
     fun isAdhanPlaying(): Boolean =
         _isPlaying.value && _currentPlaybackKind.value == AudioPlaybackKind.ADHAN
 
@@ -185,12 +191,24 @@ class AudioManagerHelper(context: Context) {
                         selectBestMaleArabicVoice(engine)
                         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(utteranceId: String?) {
+                                if (utteranceId != null && activeUtteranceId != null && utteranceId != activeUtteranceId) return
                                 ttsWatchdogJob?.cancel()
                                 ttsWatchdogJob = null
                                 _isPlaying.value = true
                             }
 
                             override fun onDone(utteranceId: String?) {
+                                if (utteranceId != null && utteranceId != activeUtteranceId) return
+                                activeUtteranceId = null
+                                ttsWatchdogJob?.cancel()
+                                ttsWatchdogJob = null
+                                activeUtteranceFallback = null
+                                markPlaybackStopped()
+                            }
+
+                            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                if (utteranceId != null && utteranceId != activeUtteranceId) return
+                                activeUtteranceId = null
                                 ttsWatchdogJob?.cancel()
                                 ttsWatchdogJob = null
                                 activeUtteranceFallback = null
@@ -199,6 +217,8 @@ class AudioManagerHelper(context: Context) {
 
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
+                                if (utteranceId != null && utteranceId != activeUtteranceId) return
+                                activeUtteranceId = null
                                 ttsWatchdogJob?.cancel()
                                 ttsWatchdogJob = null
                                 val fallback = activeUtteranceFallback
@@ -367,8 +387,33 @@ class AudioManagerHelper(context: Context) {
         }
     }
 
-    fun playMorningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
+    fun playMorningAdhkarNatural(allowSynthesis: Boolean = false, onCompleted: (() -> Unit)? = null) {
+        if (allowSynthesis) {
+            speakArabic(
+                text = MORNING_ADHKAR_SPEECH_TEXT,
+                pitch = 0.86f,
+                rate = 0.86f,
+                isAlarm = false,
+                playbackKind = AudioPlaybackKind.ADHKAR,
+                speechId = "adhkar_morning_alert",
+                onFallbackIfUnavailable = {
+                    playRawAudioResource(
+                        resId = R.raw.morning_adhkar_human,
+                        contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                        playbackKind = AudioPlaybackKind.ADHKAR,
+                        onCompleted = onCompleted
+                    )
+                }
+            )
+            return
+        }
         stopAll()
+        val cached = neuralTtsClient.getCachedAudioFile(
+            ArabicSpeechTextHelper.prepareForNeuralSpeech(MORNING_ADHKAR_SPEECH_TEXT)
+        )
+        if (cached != null && playCachedMp3File(cached, isAlarm = false, playbackKind = AudioPlaybackKind.ADHKAR, onCompleted = onCompleted)) {
+            return
+        }
         playRawAudioResource(
             resId = R.raw.morning_adhkar_human,
             contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
@@ -377,8 +422,33 @@ class AudioManagerHelper(context: Context) {
         )
     }
 
-    fun playEveningAdhkarNatural(onCompleted: (() -> Unit)? = null) {
+    fun playEveningAdhkarNatural(allowSynthesis: Boolean = false, onCompleted: (() -> Unit)? = null) {
+        if (allowSynthesis) {
+            speakArabic(
+                text = EVENING_ADHKAR_SPEECH_TEXT,
+                pitch = 0.86f,
+                rate = 0.86f,
+                isAlarm = false,
+                playbackKind = AudioPlaybackKind.ADHKAR,
+                speechId = "adhkar_evening_alert",
+                onFallbackIfUnavailable = {
+                    playRawAudioResource(
+                        resId = R.raw.evening_adhkar_human,
+                        contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                        playbackKind = AudioPlaybackKind.ADHKAR,
+                        onCompleted = onCompleted
+                    )
+                }
+            )
+            return
+        }
         stopAll()
+        val cached = neuralTtsClient.getCachedAudioFile(
+            ArabicSpeechTextHelper.prepareForNeuralSpeech(EVENING_ADHKAR_SPEECH_TEXT)
+        )
+        if (cached != null && playCachedMp3File(cached, isAlarm = false, playbackKind = AudioPlaybackKind.ADHKAR, onCompleted = onCompleted)) {
+            return
+        }
         playRawAudioResource(
             resId = R.raw.evening_adhkar_human,
             contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
@@ -411,9 +481,15 @@ class AudioManagerHelper(context: Context) {
     fun prefetchSalawat() {
         scope.launch(Dispatchers.IO) {
             try {
-                val prepared = ArabicSpeechTextHelper.prepareForSpeech(SALAWAT_SPEECH_TEXT)
-                if (neuralTtsClient.getCachedAudioFile(prepared) == null) {
-                    neuralTtsClient.synthesizeToCacheFile(prepared)
+                listOf(
+                    SALAWAT_SPEECH_TEXT,
+                    MORNING_ADHKAR_SPEECH_TEXT,
+                    EVENING_ADHKAR_SPEECH_TEXT
+                ).forEach { phrase ->
+                    val prepared = ArabicSpeechTextHelper.prepareForNeuralSpeech(phrase)
+                    if (neuralTtsClient.getCachedAudioFile(prepared) == null) {
+                        neuralTtsClient.synthesizeToCacheFile(prepared)
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -421,33 +497,27 @@ class AudioManagerHelper(context: Context) {
     }
 
     fun playDhikrNatural(dhikr: DhikrItem, onCompleted: (() -> Unit)? = null) {
-        stopAll()
-        when (dhikr.category) {
-            DhikrCategory.MORNING -> {
-                playRawAudioResource(
-                    resId = R.raw.morning_adhkar_human,
-                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
-                    playbackKind = AudioPlaybackKind.ADHKAR,
-                    onCompleted = onCompleted
-                )
-            }
-            DhikrCategory.EVENING -> {
-                playRawAudioResource(
-                    resId = R.raw.evening_adhkar_human,
-                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
-                    playbackKind = AudioPlaybackKind.ADHKAR,
-                    onCompleted = onCompleted
-                )
-            }
-            else -> {
-                playRawAudioResource(
-                    resId = R.raw.pre_prayer_human,
-                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
-                    playbackKind = AudioPlaybackKind.ADHKAR,
-                    onCompleted = onCompleted
-                )
-            }
+        val fallbackRes = when (dhikr.category) {
+            DhikrCategory.MORNING -> R.raw.morning_adhkar_human
+            DhikrCategory.EVENING -> R.raw.evening_adhkar_human
+            else -> R.raw.pre_prayer_human
         }
+        speakArabic(
+            text = dhikr.textAr,
+            pitch = 0.86f,
+            rate = 0.86f,
+            isAlarm = false,
+            playbackKind = AudioPlaybackKind.ADHKAR,
+            speechId = "dhikr_${dhikr.id}",
+            onFallbackIfUnavailable = {
+                playRawAudioResource(
+                    resId = fallbackRes,
+                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                    playbackKind = AudioPlaybackKind.ADHKAR,
+                    onCompleted = onCompleted
+                )
+            }
+        )
     }
 
     private fun playRawAudioResource(
@@ -525,13 +595,13 @@ class AudioManagerHelper(context: Context) {
         }
 
         val ttsFallbackText = if (format == AdhanFormat.TWO_TAKBIRS) {
-            "اللهُ أكبر، اللهُ أكبر. حان الآن موعد ${prayerNameAr ?: "الصلاة"}."
+            "اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ. حَانَ الْآنَ مَوْعِدُ صَلَاةِ ${prayerNameAr ?: "الصَّلَاةِ"}."
         } else {
-            "اللهُ أكبر، اللهُ أكبر، اللهُ أكبر، اللهُ أكبر. " +
-                "أشهد أن لا إله إلا الله، أشهد أن لا إله إلا الله. " +
-                "أشهد أن محمداً رسول الله، أشهد أن محمداً رسول الله. " +
-                "حي على الصلاة، حي على الصلاة. حي على الفلاح، حي على الفلاح. " +
-                "اللهُ أكبر، اللهُ أكبر، لا إله إلا الله."
+            "اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ. " +
+                "أَشْهَدُ أَنْ لَا إِلَهَ إِلَّا اللَّهُ، أَشْهَدُ أَنْ لَا إِلَهَ إِلَّا اللَّهُ. " +
+                "أَشْهَدُ أَنَّ مُحَمَّدًا رَسُولُ اللَّهِ، أَشْهَدُ أَنَّ مُحَمَّدًا رَسُولُ اللَّهِ. " +
+                "حَيَّ عَلَى الصَّلَاةِ، حَيَّ عَلَى الصَّلَاةِ. حَيَّ عَلَى الْفَلَاحِ، حَيَّ عَلَى الْفَلَاحِ. " +
+                "اللَّهُ أَكْبَرُ، اللَّهُ أَكْبَرُ، لَا إِلَهَ إِلَّا اللَّهُ."
         }
 
         playAdhanFromSources(
@@ -1061,43 +1131,65 @@ class AudioManagerHelper(context: Context) {
         }
     }
 
+    fun beginSpeechPreparation(
+        speechId: String?,
+        playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH
+    ) {
+        stopAll()
+        _currentPlaybackKind.value = playbackKind
+        _activeSpeechId.value = speechId
+        _isPlaying.value = true
+    }
+
     fun speakArabic(
         text: String,
         pitch: Float = 0.85f,
         rate: Float = 0.88f,
         isAlarm: Boolean = false,
         playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH,
+        speechId: String? = null,
         onFallbackIfUnavailable: (() -> Unit)? = null
     ) {
         stopAll()
+        _currentPlaybackKind.value = playbackKind
+        _activeSpeechId.value = speechId
+        _isPlaying.value = true
         pendingSpeechJob = scope.launch(Dispatchers.Main) {
-            _currentPlaybackKind.value = playbackKind
-            _isPlaying.value = true
             val cleanedText = ArabicSpeechTextHelper.prepareForSpeech(text)
             if (cleanedText.isEmpty()) {
                 markPlaybackStopped()
                 return@launch
             }
 
-            // 1. Check if already cached (before or after diacritization)
+            // 1. Resolve diacritized text first (from offline diacritized cache or Gemini) before synthesizing/playing MP3
             var speechText = cleanedText
-            val directCache = neuralTtsClient.getCachedAudioFile(speechText)
-            val audioFile: File? = if (directCache != null) {
-                directCache
+            var neuralSpeechText = ArabicSpeechTextHelper.prepareForNeuralSpeech(speechText)
+            val needsDiacritization = ArabicSpeechTextHelper.needsSpeechDiacritization(cleanedText)
+
+            val audioFile: File? = if (!needsDiacritization) {
+                neuralTtsClient.getCachedAudioFile(neuralSpeechText)
+                    ?: neuralTtsClient.synthesizeToCacheFile(neuralSpeechText)
             } else {
-                // 2. Improve tashkeel accuracy via optional fast diacritizer if not already vowelled
-                val enhanced = try {
-                    speechDiacritizer?.invoke(cleanedText)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
+                val cachedEnhanced = neuralTtsClient.getCachedDiacritizedText(cleanedText)
+                val enhanced = if (!cachedEnhanced.isNullOrBlank()) {
+                    cachedEnhanced
+                } else {
+                    try {
+                        speechDiacritizer?.invoke(cleanedText)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }?.takeIf { it.isNotBlank() }?.also {
+                        neuralTtsClient.saveDiacritizedText(cleanedText, it)
+                    }
                 }
                 if (!enhanced.isNullOrBlank()) {
                     speechText = ArabicSpeechTextHelper.prepareForSpeech(enhanced)
+                    neuralSpeechText = ArabicSpeechTextHelper.prepareForNeuralSpeech(speechText)
                 }
-                // 3. Synthesize natural Saudi male human voice (ar-SA-HamedNeural)
-                neuralTtsClient.synthesizeToCacheFile(speechText)
+                neuralTtsClient.getCachedAudioFile(neuralSpeechText)
+                    ?: neuralTtsClient.synthesizeToCacheFile(neuralSpeechText)
             }
 
             if (!isActive) return@launch
@@ -1150,8 +1242,10 @@ class AudioManagerHelper(context: Context) {
             activeUtteranceFallback = onFallbackIfUnavailable
             val params = Bundle()
             val uttId = "utt_${System.currentTimeMillis()}"
+            activeUtteranceId = uttId
             val res = engine.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, uttId)
             if (res != TextToSpeech.SUCCESS) {
+                activeUtteranceId = null
                 activeUtteranceFallback = null
                 if (onFallbackIfUnavailable != null) {
                     onFallbackIfUnavailable()
@@ -1183,12 +1277,14 @@ class AudioManagerHelper(context: Context) {
         rate: Float = 0.94f,
         isAlarm: Boolean = false,
         playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH,
+        speechId: String? = null,
         onFallbackIfUnavailable: (() -> Unit)? = null
     ) {
         stopAll()
+        _currentPlaybackKind.value = playbackKind
+        _activeSpeechId.value = speechId
+        _isPlaying.value = true
         pendingSpeechJob = scope.launch(Dispatchers.Main) {
-            _currentPlaybackKind.value = playbackKind
-            _isPlaying.value = true
             val speechText = prepareEnglishSpeechText(text)
             if (speechText.isEmpty()) {
                 markPlaybackStopped()
@@ -1247,8 +1343,10 @@ class AudioManagerHelper(context: Context) {
             engine.setSpeechRate(rate)
             activeUtteranceFallback = onFallbackIfUnavailable
             val uttId = "utt_en_${System.currentTimeMillis()}"
+            activeUtteranceId = uttId
             val res = engine.speak(speechText, TextToSpeech.QUEUE_FLUSH, Bundle(), uttId)
             if (res != TextToSpeech.SUCCESS) {
+                activeUtteranceId = null
                 activeUtteranceFallback = null
                 if (onFallbackIfUnavailable != null) onFallbackIfUnavailable() else markPlaybackStopped()
                 return@launch
@@ -1268,7 +1366,8 @@ class AudioManagerHelper(context: Context) {
     fun speakNatural(
         text: String,
         preferArabic: Boolean,
-        playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH
+        playbackKind: AudioPlaybackKind = AudioPlaybackKind.TAFSIR_OR_SPEECH,
+        speechId: String? = null
     ) {
         val arabicChars = text.count { it in '\u0600'..'\u06FF' }
         val latinChars = text.count { it in 'a'..'z' || it in 'A'..'Z' }
@@ -1278,9 +1377,9 @@ class AudioManagerHelper(context: Context) {
             else -> preferArabic
         }
         if (useArabic) {
-            speakArabic(text, playbackKind = playbackKind)
+            speakArabic(text, playbackKind = playbackKind, speechId = speechId)
         } else {
-            speakEnglish(text, playbackKind = playbackKind)
+            speakEnglish(text, playbackKind = playbackKind, speechId = speechId)
         }
     }
 
@@ -1322,7 +1421,8 @@ class AudioManagerHelper(context: Context) {
     private fun playCachedMp3File(
         file: File,
         isAlarm: Boolean,
-        playbackKind: AudioPlaybackKind
+        playbackKind: AudioPlaybackKind,
+        onCompleted: (() -> Unit)? = null
     ): Boolean {
         return try {
             val usage = if (isAlarm) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_MEDIA
@@ -1342,6 +1442,7 @@ class AudioManagerHelper(context: Context) {
                     player.release()
                     if (mediaPlayer === player) mediaPlayer = null
                     markPlaybackStopped()
+                    onCompleted?.invoke()
                 }
                 setOnErrorListener { player, what, extra ->
                     Log.w(TAG, "Neural TTS MediaPlayer error ($what/$extra)")
@@ -1418,6 +1519,7 @@ class AudioManagerHelper(context: Context) {
         ttsWatchdogJob = null
         alarmFallbackJob?.cancel()
         alarmFallbackJob = null
+        activeUtteranceId = null
         activeUtteranceFallback = null
         try {
             mediaPlayer?.let {
@@ -1449,6 +1551,7 @@ class AudioManagerHelper(context: Context) {
         _isPaused.value = false
         _isContinuousRecitation.value = false
         _currentPlaybackKind.value = AudioPlaybackKind.NONE
+        _activeSpeechId.value = null
         abandonAudioFocus()
     }
 
@@ -1533,6 +1636,10 @@ class AudioManagerHelper(context: Context) {
         private const val MIN_VALID_MP3_BYTES = 16_384L
         private const val TWO_TAKBIRS_DURATION_MS = 12_500L
         const val SALAWAT_SPEECH_TEXT = "اللَّهُمَّ صَلِّ، وَسَلِّمْ، وَبَارِكْ، عَلَىٰ نَبِيِّنَا مُحَمَّدٍ."
+        const val MORNING_ADHKAR_SPEECH_TEXT =
+            "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ."
+        const val EVENING_ADHKAR_SPEECH_TEXT =
+            "أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ."
 
         fun nextQuranAyah(surah: Int, ayah: Int): Pair<Int, Int>? {
             val safeSurah = surah.coerceIn(1, 114)

@@ -164,6 +164,7 @@ fun MushafScreen(
     val prefs by viewModel.prefs.collectAsStateWithLifecycle()
     val currentPage by viewModel.currentMushafPage.collectAsStateWithLifecycle()
     val pageAyahs by viewModel.currentPageAyahs.collectAsStateWithLifecycle()
+    val pagesCache by viewModel.pagesCache.collectAsStateWithLifecycle()
     val studySurah by viewModel.currentStudySurah.collectAsStateWithLifecycle()
     val studyAyahs by viewModel.currentStudySurahAyahs.collectAsStateWithLifecycle()
     val cachedPageCount by viewModel.cachedPageCount.collectAsStateWithLifecycle()
@@ -175,6 +176,7 @@ fun MushafScreen(
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val isAudioPlaying by viewModel.audioHelper.isPlaying.collectAsStateWithLifecycle()
+    val activeSpeechId by viewModel.audioHelper.activeSpeechId.collectAsStateWithLifecycle()
     val isAudioPaused by viewModel.isAudioPaused.collectAsStateWithLifecycle()
     val isRecitationActive = currentlyPlayingAyah != null && (isAudioPlaying || isAudioPaused)
     val isStudyMode by viewModel.mushafStudyMode.collectAsStateWithLifecycle()
@@ -290,7 +292,7 @@ fun MushafScreen(
                     modifier = Modifier.fillMaxSize()
                 ) { pageIdx ->
                     val pageNum = pageIdx + 1
-                    val ayahsForPage = if (pageNum == currentPage) pageAyahs else emptyList()
+                    val ayahsForPage = if (pageNum == currentPage) pageAyahs else (pagesCache[pageNum] ?: emptyList())
                     MushafOrnateBookPage(
                         pageNumber = pageNum,
                         ayahs = ayahsForPage,
@@ -360,6 +362,9 @@ fun MushafScreen(
                     tafsirFontSize = tafsirFontSize,
                     selectedReciter = selectedReciter,
                     isAudioPlaying = isRecitationActive,
+                    isAyahTafsirSpeaking = { ayah ->
+                        isAudioPlaying && activeSpeechId == viewModel.tafsirSpeechId(ayah, activeTafsir)
+                    },
                     isArabic = isArabic,
                     strings = strings,
                     onSelectSurah = { showSurahIndex = true },
@@ -381,7 +386,7 @@ fun MushafScreen(
                         viewModel.saveLastReadAyah(ayah)
                     },
                     onSpeakAyahTafsir = { ayah ->
-                        viewModel.speakTafsirForAyah(ayah, activeTafsir, isArabic = isArabic)
+                        viewModel.toggleTafsirSpeechForAyah(ayah, activeTafsir, isArabic = isArabic)
                     },
                     onDownloadPrompt = { showOfflineDialog = true },
                     modifier = Modifier.weight(1f)
@@ -722,11 +727,17 @@ fun MushafScreen(
                                 onClick = { showRecitationsSheet = true }
                             )
 
+                            val isSpeakingThisTafsir = isAudioPlaying &&
+                                activeSpeechId == viewModel.tafsirSpeechId(ayah, activeTafsir)
                             TafsirActionChip(
-                                label = strings.listenTafsir,
-                                icon = Icons.Rounded.VolumeUp,
+                                label = if (isSpeakingThisTafsir) {
+                                    if (isArabic) "إيقاف القراءة" else "Stop Tafsir"
+                                } else {
+                                    strings.listenTafsir
+                                },
+                                icon = if (isSpeakingThisTafsir) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
                                 onClick = {
-                                    viewModel.speakTafsirForAyah(ayah, activeTafsir, isArabic = isArabic)
+                                    viewModel.toggleTafsirSpeechForAyah(ayah, activeTafsir, isArabic = isArabic)
                                 }
                             )
                             TafsirActionChip(
@@ -2094,6 +2105,7 @@ private fun StudyAndTafsirView(
     tafsirFontSize: Float,
     selectedReciter: QuranReciter,
     isAudioPlaying: Boolean,
+    isAyahTafsirSpeaking: (AyahEntity) -> Boolean,
     isArabic: Boolean,
     strings: UiStrings,
     onSelectSurah: () -> Unit,
@@ -2249,14 +2261,19 @@ private fun StudyAndTafsirView(
                                     fontWeight = FontWeight.Bold,
                                     color = EmeraldPrimary
                                 )
+                                val isSpeakingThisAyahTafsir = isAyahTafsirSpeaking(ayah)
                                 IconButton(
                                     onClick = { onSpeakAyahTafsir(ayah) },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        Icons.Rounded.VolumeUp,
-                                        contentDescription = strings.listenTafsir,
-                                        tint = EmeraldPrimary,
+                                        if (isSpeakingThisAyahTafsir) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                        contentDescription = if (isSpeakingThisAyahTafsir) {
+                                            if (isArabic) "إيقاف" else "Stop"
+                                        } else {
+                                            strings.listenTafsir
+                                        },
+                                        tint = if (isSpeakingThisAyahTafsir) MaterialTheme.colorScheme.error else EmeraldPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }

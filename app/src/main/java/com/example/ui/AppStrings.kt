@@ -103,7 +103,20 @@ data class UiStrings(
     val salawatPhraseDisplay: String,
     val salawatEnableLabel: String,
     val salawatIntervalLabel: String,
-    val salawatTestAudio: String
+    val salawatTestAudio: String,
+    val stopAudioTafsir: String,
+    val prayerSilentTitle: String,
+    val prayerSilentEnableLabel: String,
+    val prayerSilentDescription: String,
+    val prayerSilentPermissionNeeded: String,
+    val prayerSilentGrantPermission: String,
+    val prayerSilentReady: String,
+    val widgetsTitle: String,
+    val widgetsDescription: String,
+    val widgetPinPrayerFull: String,
+    val widgetPinPrayerCompact: String,
+    val widgetPinMushafAdhkar: String,
+    val widgetPinUnsupported: String
 )
 
 fun stringsFor(language: AppLanguage): UiStrings = when (language) {
@@ -208,7 +221,20 @@ fun stringsFor(language: AppLanguage): UiStrings = when (language) {
         salawatPhraseDisplay = "اللَّهُمَّ صَلِّ وَسَلِّمْ وَبَارِكْ عَلَىٰ نَبِيِّنَا مُحَمَّدٍ",
         salawatEnableLabel = "تفعيل التنبيه الصوتي المتكرر",
         salawatIntervalLabel = "تكرار التنبيه كل:",
-        salawatTestAudio = "تجربة صوت الصلاة على النبي ﷺ"
+        salawatTestAudio = "تجربة صوت الصلاة على النبي ﷺ",
+        stopAudioTafsir = "إيقاف الصوت",
+        prayerSilentTitle = "الوضع الصامت أثناء الصلاة",
+        prayerSilentEnableLabel = "تحويل الهاتف للصامت تلقائياً",
+        prayerSilentDescription = "يتحول الهاتف إلى الوضع الصامت بعد الأذان بـ 15 دقيقة ويظل صامتاً لمدة 20 دقيقة، ثم يعود لوضعه السابق تلقائياً.",
+        prayerSilentPermissionNeeded = "يرجى منح إذن (عدم الإزعاج) ليتمكن التطبيق من تحويل الهاتف للصامت وإعادته تلقائياً.",
+        prayerSilentGrantPermission = "منح إذن عدم الإزعاج",
+        prayerSilentReady = "مفعّل: يتحول للصامت بعد الأذان بـ 15 د لمدة 20 د ثم يعود",
+        widgetsTitle = "الويدجت على الشاشة الرئيسية (Widgets)",
+        widgetsDescription = "أضف ودجت أوقات الصلاة أو المصحف والأذكار مباشرة إلى الشاشة الرئيسية لهاتفك.",
+        widgetPinPrayerFull = "مواقيت الصلاة (4×2)",
+        widgetPinPrayerCompact = "الصلاة القادمة (مصغّر)",
+        widgetPinMushafAdhkar = "المصحف والأذكار (4×2)",
+        widgetPinUnsupported = "اضغط مطولاً على الشاشة الرئيسية واختر (الأدوات / Widgets) لإضافة الويدجت."
     )
     AppLanguage.EN -> UiStrings(
         appTitle = "Muadhin & Mushaf AI",
@@ -311,6 +337,19 @@ fun stringsFor(language: AppLanguage): UiStrings = when (language) {
         salawatPhraseDisplay = "Allahumma salli wa sallim wa barik 'ala nabiyyina Muhammad",
         salawatEnableLabel = "Enable Recurring Audio Alert",
         salawatIntervalLabel = "Repeat every:",
-        salawatTestAudio = "Test Salawat Voice Alert"
+        salawatTestAudio = "Test Salawat Voice Alert",
+        stopAudioTafsir = "Stop Audio",
+        prayerSilentTitle = "Silent Mode During Prayer",
+        prayerSilentEnableLabel = "Auto-Silence Phone During Prayer",
+        prayerSilentDescription = "Automatically switches your phone to silent mode 15 minutes after the Adhan, keeps it silent for 20 minutes, then restores your previous mode.",
+        prayerSilentPermissionNeeded = "Do Not Disturb access is required so the app can silence and restore your phone automatically.",
+        prayerSilentGrantPermission = "Grant DND Access",
+        prayerSilentReady = "Active: Silences 15m after Adhan for 20m, then restores",
+        widgetsTitle = "Home Screen Widgets",
+        widgetsDescription = "Add live prayer times countdown, compact next-prayer, or Mushaf & daily dhikr widgets to your home screen.",
+        widgetPinPrayerFull = "Prayer Times (4×2)",
+        widgetPinPrayerCompact = "Next Prayer (2×1)",
+        widgetPinMushafAdhkar = "Mushaf & Dhikr (4×2)",
+        widgetPinUnsupported = "Long-press your home screen and open Widgets to add these widgets."
     )
 }

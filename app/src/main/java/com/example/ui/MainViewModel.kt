@@ -51,6 +51,7 @@ import com.example.data.seed.CitiesData
 import com.example.data.seed.QuranMetadata
 import com.example.notifications.AdhkarAlarmScheduler
 import com.example.notifications.PrayerAlarmScheduler
+import com.example.notifications.PrayerSilentScheduler
 import com.example.notifications.QuranRecitationService
 import com.example.notifications.SalawatAlarmScheduler
 import com.example.util.AppAudioHub
@@ -69,6 +70,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -76,6 +78,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -211,6 +214,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { page -> ayahDao.getAyahsByPage(page) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _pagesCache = MutableStateFlow<Map<Int, List<AyahEntity>>>(emptyMap())
+    val pagesCache: StateFlow<Map<Int, List<AyahEntity>>> = _pagesCache.asStateFlow()
+
+    fun getAyahsForPageFlow(page: Int): Flow<List<AyahEntity>> =
+        ayahDao.getAyahsByPage(page.coerceIn(1, 604))
+
+    fun preloadPagesAround(centerPage: Int) {
+        val safe = centerPage.coerceIn(1, 604)
+        viewModelScope.launch(Dispatchers.IO) {
+            val targets = ((safe - 4)..(safe + 4)).filter { it in 1..604 }
+            val current = _pagesCache.value
+            val toFetch = targets.filter { !current.containsKey(it) }
+            if (toFetch.isEmpty()) return@launch
+
+            val loaded = mutableMapOf<Int, List<AyahEntity>>()
+            for (p in toFetch) {
+                val list = ayahDao.getAyahsByPage(p).firstOrNull() ?: emptyList()
+                if (list.isNotEmpty()) {
+                    loaded[p] = list
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                _pagesCache.value = _pagesCache.value + loaded
+            }
+        }
+    }
+
     val currentStudySurahAyahs: StateFlow<List<AyahEntity>> = _currentStudySurah
         .flatMapLatest { surah -> ayahDao.getAyahsBySurah(surah) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -335,6 +365,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cleanedEmulatorPlaceholder = true
                 audioHelper.preferArabicUi = (p.language == AppLanguage.AR)
                 PrayerAlarmScheduler.scheduleUpcomingAlarms(getApplication(), p)
+                PrayerSilentScheduler.scheduleSilentAlarms(getApplication(), p)
+                launch(Dispatchers.IO) {
+                    com.example.widgets.WidgetUpdateHelper.refreshAllWidgets(getApplication(), p)
+                }
                 audioHelper.prefetchVoice(p.muadhinVoice)
                 if (p.salawatReminderEnabled && !prefetchedSalawat) {
                     prefetchedSalawat = true
@@ -350,6 +384,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         syncUiToPlayingAyah(surah, ayah)
                     }
                 }
+        }
+        viewModelScope.launch {
+            currentPageAyahs.collect { list ->
+                if (list.isNotEmpty()) {
+                    val page = _currentMushafPage.value
+                    _pagesCache.value = _pagesCache.value + (page to list)
+                }
+            }
+        }
+        viewModelScope.launch {
+            _currentMushafPage.collect { page ->
+                preloadPagesAround(page)
+            }
         }
     }
 
@@ -459,8 +506,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setNotificationsEnabled(enabled) }
     }
 
+    fun setPrayerSilentModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setPrayerSilentModeEnabled(enabled)
+            if (!enabled) {
+                PrayerSilentScheduler.restoreNormalMode(getApplication())
+            }
+        }
+    }
+
+    fun restorePhoneFromPrayerSilent() {
+        PrayerSilentScheduler.restoreNormalMode(getApplication())
+    }
+
     fun rescheduleAlarms() {
         PrayerAlarmScheduler.scheduleUpcomingAlarms(getApplication(), prefs.value)
+        PrayerSilentScheduler.scheduleSilentAlarms(getApplication(), prefs.value)
     }
 
     @SuppressLint("MissingPermission")
@@ -877,6 +938,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val safePage = page.coerceIn(1, 604)
         _currentMushafPage.value = safePage
         _activeTab.value = AppTab.MUSHAF
+        preloadPagesAround(safePage)
         viewModelScope.launch {
             syncRepo.fetchPageIfMissing(safePage)
             if (prefs.value.language == AppLanguage.EN) {
@@ -975,16 +1037,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun tafsirSpeechId(ayah: AyahEntity, tafsirType: TafsirType): String =
+        "tafsir_${ayah.surahNumber}_${ayah.ayahNumber}_${tafsirType.name}"
+
+    fun toggleTafsirSpeechForAyah(ayah: AyahEntity, tafsirType: TafsirType, isArabic: Boolean) {
+        val speechId = tafsirSpeechId(ayah, tafsirType)
+        if (audioHelper.isPlaying.value && audioHelper.activeSpeechId.value == speechId) {
+            stopSpeech()
+        } else {
+            speakTafsirForAyah(ayah, tafsirType, isArabic)
+        }
+    }
+
     fun speakTafsirForAyah(ayah: AyahEntity, tafsirType: TafsirType, isArabic: Boolean) {
         tafsirSpeechJob?.cancel()
+        val speechId = tafsirSpeechId(ayah, tafsirType)
         if (isArabic) {
             val arabicBody = if (tafsirType == TafsirType.MUYASSAR) {
                 ayah.tafsirMuyassar
             } else {
                 ayah.tafsirTantawi
             }.ifBlank { ayah.textUthmani }
-            audioHelper.speakArabic(arabicBody)
+            audioHelper.speakArabic(arabicBody, speechId = speechId)
         } else {
+            audioHelper.beginSpeechPreparation(speechId)
             tafsirSpeechJob = viewModelScope.launch {
                 val surahMeta = QuranMetadata.surahByNumber(ayah.surahNumber)
                 val englishTafsir = resolveOrGenerateEnglishTafsir(ayah, tafsirType)
@@ -993,9 +1069,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     "Surah ${surahMeta.nameEn}, Ayah ${ayah.ayahNumber}. $englishTafsir"
                 }
-                audioHelper.speakEnglish(spoken)
+                audioHelper.speakEnglish(spoken, speechId = speechId)
             }
         }
+    }
+
+    fun stopSpeech() {
+        tafsirSpeechJob?.cancel()
+        tafsirSpeechJob = null
+        audioHelper.stopAll()
     }
 
     fun saveLastReadAyah(ayah: AyahEntity) {
@@ -1073,9 +1155,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testAdhkarAlert(isMorning: Boolean) {
         if (isMorning) {
-            audioHelper.playMorningAdhkarNatural()
+            audioHelper.playMorningAdhkarNatural(allowSynthesis = true)
         } else {
-            audioHelper.playEveningAdhkarNatural()
+            audioHelper.playEveningAdhkarNatural(allowSynthesis = true)
         }
     }
 
@@ -1170,6 +1252,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopRecitation() {
+        tafsirSpeechJob?.cancel()
+        tafsirSpeechJob = null
         audioHelper.stopAll()
     }
 

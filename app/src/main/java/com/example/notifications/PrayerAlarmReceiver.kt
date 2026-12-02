@@ -119,6 +119,7 @@ class PrayerAlarmReceiver : BroadcastReceiver() {
             try {
                 val prefs = UserPreferencesRepository(context).prefsFlow.first()
                 PrayerAlarmScheduler.scheduleUpcomingAlarms(context, prefs)
+                com.example.widgets.WidgetUpdateHelper.refreshAllWidgets(context, prefs)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to reschedule upcoming alarms", e)
             } finally {

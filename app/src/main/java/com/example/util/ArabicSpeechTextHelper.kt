@@ -37,7 +37,7 @@ object ArabicSpeechTextHelper {
 
         // Al-Fatihah (Muyassar)
         "أبتدئ قراءة القرآن باسم الله مستعيناً به، فـ(الله) علم على الرب المعبود بحق، و(الرحمن) ذو الرحمة العامة لجميع الخلق، و(الرحيم) ذو الرحمة الخاصة بالمؤمنين." to
-            "أَبْتَدِئُ قِرَاءَةَ الْقُرْآنِ بِاسْمِ اللَّهِ مُسْتَعِينًا بِهِ، فَاللهُ عَلَمٌ عَلَى الرَّبِّ الْمَعْبُودِ بِحَقٍّ، وَالرَّحْمَنُ ذُو الرَّحْمَةِ الْعَامَّةِ لِجَمِيعِ الْخَلْقِ، وَالرَّحِيمُ ذُو الرَّحْمَةِ الْخَاصَّةِ بِالْمُؤْمِنِينَ.",
+            "أَبْتَدِئُ قِرَاءَةَ الْقُرْآنِ بِاسْمِ اللَّهِ مُسْتَعِينًا بِهِ، فَاللَّهُ عَلَمٌ عَلَى الرَّبِّ الْمَعْبُودِ بِحَقٍّ، وَالرَّحْمَنُ ذُو الرَّحْمَةِ الْعَامَّةِ لِجَمِيعِ الْخَلْقِ، وَالرَّحِيمُ ذُو الرَّحْمَةِ الْخَاصَّةِ بِالْمُؤْمِنِينَ.",
         "الثناء الكامل على الله بصفاته التي كلها أوصاف كمال وبنعمه الظاهرة والباطنة، وهو سبحانه المربي جميع الخلق بنعمه والمالك لأمرهم." to
             "الثَّنَاءُ الْكَامِلُ عَلَى اللَّهِ بِصِفَاتِهِ الَّتِي كُلُّهَا أَوْصَافُ كَمَالٍ وَبِنِعَمِهِ الظَّاهِرَةِ وَالْبَاطِنَةِ، وَهُوَ سُبْحَانَهُ الْمُرَبِّي جَمِيعَ الْخَلْقِ بِنِعَمِهِ وَالْمَالِكُ لِأَمْرِهِمْ.",
         "الرحمن الذي عمّت رحمته جميع الخلائق، الرحيم بالمؤمنين؛ وفي تكرارهما تأكيد على أن ربوبيته قائمة على الرحمة واللطف." to
@@ -167,19 +167,181 @@ object ArabicSpeechTextHelper {
     )
 
     private val commonLexicalFixes: List<Pair<Regex, String>> = listOf(
-        wordRegex("فالله") to "فَاللهُ",
-        wordRegex("والله") to "وَاللهُ",
-        wordRegex("بالله") to "بِاللهِ",
+        wordRegex("فالله") to "فَاللَّهُ",
+        wordRegex("والله") to "وَاللَّهُ",
+        wordRegex("بالله") to "بِاللَّهِ",
         wordRegex("لله") to "لِلَّهِ",
+        wordRegex("تالله") to "تَاللَّهِ",
         wordRegex("علم على") to "عَلَمٌ عَلَى",
         Regex("ﷺ") to " صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ ",
         wordRegex("صلى الله عليه وسلم") to "صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ",
+        wordRegex("صلى الله") to "صَلَّى اللَّهُ",
         wordRegex("عز وجل") to "عَزَّ وَجَلَّ",
         wordRegex("رضي الله عنه") to "رَضِيَ اللَّهُ عَنْهُ",
+        wordRegex("رضي الله عنها") to "رَضِيَ اللَّهُ عَنْهَا",
         wordRegex("رضي الله عنهم") to "رَضِيَ اللَّهُ عَنْهُمْ",
+        wordRegex("رضي الله") to "رَضِيَ اللَّهُ",
         wordRegex("سبحانه وتعالى") to "سُبْحَانَهُ وَتَعَالَى",
         wordRegex("سبحانه") to "سُبْحَانَهُ",
         wordRegex("تعالى") to "تَعَالَى",
+        wordRegex("أشهد أن لا إله إلا الله") to "أَشْهَدُ أَنْ لَا إِلَهَ إِلَّا اللَّهُ",
+        wordRegex("لا إله إلا الله") to "لَا إِلَهَ إِلَّا اللَّهُ",
+        wordRegex("الله أكبر") to "اللَّهُ أَكْبَرُ",
+        wordRegex("سبحان الله") to "سُبْحَانَ اللَّهِ",
+        wordRegex("الحمد لله") to "الْحَمْدُ لِلَّهِ",
+        wordRegex("أستغفر الله العظيم") to "أَسْتَغْفِرُ اللَّهَ الْعَظِيمَ",
+        wordRegex("أستغفر الله") to "أَسْتَغْفِرُ اللَّهَ",
+        wordRegex("لا حول ولا قوة إلا بالله") to "لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللَّهِ",
+        wordRegex("حسبي الله") to "حَسْبِيَ اللَّهُ",
+        wordRegex("إن شاء الله") to "إِنْ شَاءَ اللَّهُ",
+        wordRegex("شاء الله") to "شَاءَ اللَّهُ",
+        wordRegex("معاذ الله") to "مَعَاذَ اللَّهِ",
+        wordRegex("بارك الله") to "بَارَكَ اللَّهُ",
+        wordRegex("جزاك الله") to "جَزَاكَ اللَّهُ",
+        wordRegex("جزاكم الله") to "جَزَاكُمُ اللَّهُ",
+        wordRegex("رحمه الله") to "رَحِمَهُ اللَّهُ",
+        wordRegex("غفر الله") to "غَفَرَ اللَّهُ",
+        wordRegex("يرحمك الله") to "يَرْحَمُكَ اللَّهُ",
+        wordRegex("نسأل الله") to "نَسْأَلُ اللَّهَ",
+        wordRegex("تقبل الله") to "تَقَبَّلَ اللَّهُ",
+        wordRegex("وفقنا الله") to "وَفَّقَنَا اللَّهُ",
+        wordRegex("رزقنا الله") to "رَزَقَنَا اللَّهُ",
+        wordRegex("هدانا الله") to "هَدَانَا اللَّهُ",
+        wordRegex("رحمنا الله") to "رَحِمَنَا اللَّهُ",
+        wordRegex("حفظنا الله") to "حَفِظَنَا اللَّهُ",
+        wordRegex("تبارك الله") to "تَبَارَكَ اللَّهُ",
+        wordRegex("تبارك وتعالى") to "تَبَارَكَ وَتَعَالَى",
+        wordRegex("ما شاء الله") to "مَا شَاءَ اللَّهُ",
+        wordRegex("توكلت على الله") to "تَوَكَّلْتُ عَلَى اللَّهِ",
+        wordRegex("أعوذ بالله من الشيطان الرجيم") to "أَعُوذُ بِاللَّهِ مِنَ الشَّيْطَانِ الرَّجِيمِ",
+        wordRegex("أعوذ بالله") to "أَعُوذُ بِاللَّهِ",
+        wordRegex("آمنت بالله") to "آمَنْتُ بِاللَّهِ",
+        wordRegex("يحلف بالله") to "يَحْلِفُ بِاللَّهِ",
+        wordRegex("حلف بالله") to "حَلَفَ بِاللَّهِ",
+        wordRegex("لا إله إلا هو") to "لَا إِلَهَ إِلَّا هُوَ",
+        wordRegex("لا إله إلا أنت") to "لَا إِلَهَ إِلَّا أَنْتَ",
+        wordRegex("وحدة لا شريك له") to "وَحْدَهُ لَا شَرِيكَ لَهُ",
+        wordRegex("وحده لا شريك له") to "وَحْدَهُ لَا شَرِيكَ لَهُ",
+        wordRegex("باسمك اللهم") to "بِاسْمِكَ اللَّهُمَّ",
+        wordRegex("سبحانك اللهم") to "سُبْحَانَكَ اللَّهُمَّ",
+        wordRegex("اتقوا الله") to "اتَّقُوا اللَّهَ",
+        wordRegex("أطيعوا الله") to "أَطِيعُوا اللَّهَ",
+        wordRegex("اذكروا الله") to "اذْكُرُوا اللَّهَ",
+        wordRegex("ادعوا الله") to "ادْعُوا اللَّهَ",
+        wordRegex("استغفروا الله") to "اسْتَغْفِرُوا اللَّهَ",
+        wordRegex("يعبدون الله") to "يَعْبُدُونَ اللَّهَ",
+        wordRegex("يخافون الله") to "يَخَافُونَ اللَّهَ",
+        wordRegex("يتقون الله") to "يَتَّقُونَ اللَّهَ",
+        wordRegex("يذكرون الله") to "يَذْكُرُونَ اللَّهَ",
+        wordRegex("يرجون الله") to "يَرْجُونَ اللَّهَ",
+        wordRegex("قال الله") to "قَالَ اللَّهُ",
+        wordRegex("تعالى الله") to "تَعَالَى اللَّهُ",
+        wordRegex("أنزل الله") to "أَنْزَلَ اللَّهُ",
+        wordRegex("أرسل الله") to "أَرْسَلَ اللَّهُ",
+        wordRegex("بعث الله") to "بَعَثَ اللَّهُ",
+        wordRegex("أراد الله") to "أَرَادَ اللَّهُ",
+        wordRegex("شرع الله") to "شَرَعَ اللَّهُ",
+        wordRegex("فرض الله") to "فَرَضَ اللَّهُ",
+        wordRegex("أوجب الله") to "أَوْجَبَ اللَّهُ",
+        wordRegex("حرم الله") to "حَرَّمَ اللَّهُ",
+        wordRegex("أحل الله") to "أَحَلَّ اللَّهُ",
+        wordRegex("قضى الله") to "قَضَى اللَّهُ",
+        wordRegex("هدى الله") to "هَدَى اللَّهُ",
+        wordRegex("نهى الله") to "نَهَى اللَّهُ",
+        wordRegex("أمر الله") to "أَمَرَ اللَّهُ",
+        wordRegex("أمرنا الله") to "أَمَرَنَا اللَّهُ",
+        wordRegex("نهانا الله") to "نَهَانَا اللَّهُ",
+        wordRegex("أخبر الله") to "أَخْبَرَ اللَّهُ",
+        wordRegex("أخبرنا الله") to "أَخْبَرَنَا اللَّهُ",
+        wordRegex("وصف الله") to "وَصَفَ اللَّهُ",
+        wordRegex("أقسم الله") to "أَقْسَمَ اللَّهُ",
+        wordRegex("جعل الله") to "جَعَلَ اللَّهُ",
+        wordRegex("خلق الله") to "خَلَقَ اللَّهُ",
+        wordRegex("وعد الله") to "وَعَدَ اللَّهُ",
+        wordRegex("يعلم الله") to "يَعْلَمُ اللَّهُ",
+        wordRegex("يرزق الله") to "يَرْزُقُ اللَّهُ",
+        wordRegex("يغفر الله") to "يَغْفِرُ اللَّهُ",
+        wordRegex("يحب الله") to "يُحِبُّ اللَّهُ",
+        wordRegex("يرضى الله") to "يَرْضَى اللَّهُ",
+        wordRegex("كان الله") to "كَانَ اللَّهُ",
+        wordRegex("فإن الله") to "فَإِنَّ اللَّهَ",
+        wordRegex("بأن الله") to "بِأَنَّ اللَّهَ",
+        wordRegex("لأن الله") to "لِأَنَّ اللَّهَ",
+        wordRegex("كأن الله") to "كَأَنَّ اللَّهَ",
+        wordRegex("ولكن الله") to "وَلَكِنَّ اللَّهَ",
+        wordRegex("إن الله") to "إِنَّ اللَّهَ",
+        wordRegex("أن الله") to "أَنَّ اللَّهَ",
+        wordRegex("لعل الله") to "لَعَلَّ اللَّهَ",
+        wordRegex("بل الله") to "بَلِ اللَّهُ",
+        wordRegex("والله أعلم") to "وَاللَّهُ أَعْلَمُ",
+        wordRegex("في سبيل الله") to "فِي سَبِيلِ اللَّهِ",
+        wordRegex("في كتاب الله") to "فِي كِتَابِ اللَّهِ",
+        wordRegex("في طاعة الله") to "فِي طَاعَةِ اللَّهِ",
+        wordRegex("في دين الله") to "فِي دِينِ اللَّهِ",
+        wordRegex("في حق الله") to "فِي حَقِّ اللَّهِ",
+        wordRegex("في خلق الله") to "فِي خَلْقِ اللَّهِ",
+        wordRegex("في سبيل الله") to "فِي سَبِيلِ اللَّهِ",
+        wordRegex("على الله") to "عَلَى اللَّهِ",
+        wordRegex("علي الله") to "عَلَى اللَّهِ",
+        wordRegex("إلى الله") to "إِلَى اللَّهِ",
+        wordRegex("الي الله") to "إِلَى اللَّهِ",
+        wordRegex("إلي الله") to "إِلَى اللَّهِ",
+        wordRegex("من عند الله") to "مِنْ عِنْدِ اللَّهِ",
+        wordRegex("لوجه الله") to "لِوَجْهِ اللَّهِ",
+        wordRegex("لذكر الله") to "لِذِكْرِ اللَّهِ",
+        wordRegex("لطاعة الله") to "لِطَاعَةِ اللَّهِ",
+        wordRegex("بإذن الله") to "بِإِذْنِ اللَّهِ",
+        wordRegex("بأمر الله") to "بِأَمْرِ اللَّهِ",
+        wordRegex("بفضل الله") to "بِفَضْلِ اللَّهِ",
+        wordRegex("برحمة الله") to "بِرَحْمَةِ اللَّهِ",
+        wordRegex("بعون الله") to "بِعَوْنِ اللَّهِ",
+        wordRegex("بحول الله") to "بِحَوْلِ اللَّهِ",
+        wordRegex("بتوفيق الله") to "بِتَوْفِيقِ اللَّهِ",
+        wordRegex("بحمد الله") to "بِحَمْدِ اللَّهِ",
+        wordRegex("بقدرة الله") to "بِقُدْرَةِ اللَّهِ",
+        wordRegex("بذكر الله") to "بِذِكْرِ اللَّهِ",
+        wordRegex("من الله") to "مِنَ اللَّهِ",
+        wordRegex("عن الله") to "عَنِ اللَّهِ",
+        wordRegex("مع الله") to "مَعَ اللَّهِ",
+        wordRegex("عند الله") to "عِنْدَ اللَّهِ",
+        wordRegex("دون الله") to "دُونَ اللَّهِ",
+        wordRegex("غير الله") to "غَيْرِ اللَّهِ",
+        wordRegex("سوى الله") to "سِوَى اللَّهِ",
+        wordRegex("هو الله") to "هُوَ اللَّهُ",
+        wordRegex("يا الله") to "يَا اللَّهُ",
+        wordRegex("رسول الله") to "رَسُولُ اللَّهِ",
+        wordRegex("كتاب الله") to "كِتَابُ اللَّهِ",
+        wordRegex("دين الله") to "دِينُ اللَّهِ",
+        wordRegex("شرع الله") to "شَرْعُ اللَّهِ",
+        wordRegex("حكم الله") to "حُكْمُ اللَّهِ",
+        wordRegex("قضاء الله") to "قَضَاءُ اللَّهِ",
+        wordRegex("قدر الله") to "قَدَرُ اللَّهِ",
+        wordRegex("نور الله") to "نُورُ اللَّهِ",
+        wordRegex("كلام الله") to "كَلَامُ اللَّهِ",
+        wordRegex("حق الله") to "حَقُّ اللَّهِ",
+        wordRegex("حدود الله") to "حُدُودُ اللَّهِ",
+        wordRegex("شعائر الله") to "شَعَائِرُ اللَّهِ",
+        wordRegex("عباد الله") to "عِبَادُ اللَّهِ",
+        wordRegex("أولياء الله") to "أَوْلِيَاءُ اللَّهِ",
+        wordRegex("آيات الله") to "آيَاتُ اللَّهِ",
+        wordRegex("كلمات الله") to "كَلِمَاتُ اللَّهِ",
+        wordRegex("ذكر الله") to "ذِكْرُ اللَّهِ",
+        wordRegex("طاعة الله") to "طَاعَةُ اللَّهِ",
+        wordRegex("معصية الله") to "مَعْصِيَةُ اللَّهِ",
+        wordRegex("خشية الله") to "خَشْيَةُ اللَّهِ",
+        wordRegex("تقوى الله") to "تَقْوَى اللَّهِ",
+        wordRegex("مرضاة الله") to "مَرْضَاةُ اللَّهِ",
+        wordRegex("رضا الله") to "رِضَا اللَّهِ",
+        wordRegex("لقاء الله") to "لِقَاءُ اللَّهِ",
+        wordRegex("رحمة الله") to "رَحْمَةُ اللَّهِ",
+        wordRegex("نعمة الله") to "نِعْمَةُ اللَّهِ",
+        wordRegex("فضل الله") to "فَضْلُ اللَّهِ",
+        wordRegex("قدرة الله") to "قُدْرَةُ اللَّهِ",
+        wordRegex("حكمة الله") to "حِكْمَةُ اللَّهِ",
+        wordRegex("عظمة الله") to "عَظَمَةُ اللَّهِ",
+        wordRegex("عذاب الله") to "عَذَابُ اللَّهِ",
+        wordRegex("غضب الله") to "غَضَبُ اللَّهِ",
+        wordRegex("سنة الله") to "سُنَّةُ اللَّهِ",
         wordRegex("أبتدئ") to "أَبْتَدِئُ",
         wordRegex("نخصك") to "نَخُصُّكَ",
         wordRegex("وحدك") to "وَحْدَكَ",
@@ -213,8 +375,35 @@ object ArabicSpeechTextHelper {
         wordRegex("رب العالمين") to "رَبِّ الْعَالَمِينَ",
         wordRegex("بسم الله") to "بِسْمِ اللَّهِ",
         wordRegex("في كل") to "فِي كُلِّ",
-        wordRegex("على كل") to "عَلَى كُلِّ",
-        wordRegex("من عند الله") to "مِنْ عِنْدِ اللَّهِ"
+        wordRegex("على كل") to "عَلَى كُلِّ"
+    )
+
+    private const val OPT_MARKS = "[\u064B-\u0652\u0670]*"
+    private val anyAllahStandaloneRegex = Regex(
+        "${WB_START}ا${OPT_MARKS}ل${OPT_MARKS}ل${OPT_MARKS}ه([\u064E\u064F\u0650]?)$WB_END"
+    )
+    private val anyAllahummaRegex = Regex(
+        "${WB_START}ا${OPT_MARKS}ل${OPT_MARKS}ل${OPT_MARKS}ه${OPT_MARKS}م${OPT_MARKS}$WB_END"
+    )
+    private val anyWaAllahRegex = Regex(
+        "${WB_START}و[\u064E]?ا${OPT_MARKS}ل${OPT_MARKS}ل${OPT_MARKS}ه([\u064E\u064F\u0650]?)$WB_END"
+    )
+    private val anyFaAllahRegex = Regex(
+        "${WB_START}ف[\u064E]?ا${OPT_MARKS}ل${OPT_MARKS}ل${OPT_MARKS}ه([\u064E\u064F\u0650]?)$WB_END"
+    )
+    private val anyTaAllahRegex = Regex(
+        "${WB_START}ت[\u064E]?ا${OPT_MARKS}ل${OPT_MARKS}ل${OPT_MARKS}ه[\u0650]?$WB_END"
+    )
+    private val anyBiAllahRegex = Regex(
+        "${WB_START}ب[\u0650]?ا${OPT_MARKS}ل${OPT_MARKS}ل${OPT_MARKS}ه[\u0650]?$WB_END"
+    )
+    private val anyLiAllahRegex = Regex(
+        "${WB_START}ل[\u0650]?${OPT_MARKS}ل${OPT_MARKS}ه[\u0650]?$WB_END"
+    )
+
+    private val allahFocusRegex = Regex("ا[\u064B-\u0652\u0670]*ل[\u064B-\u0652\u0670]*ل[\u064B-\u0652\u0670]*ه")
+    private val unvoweledWordBeforeAllahRegex = Regex(
+        "[\u0621-\u0626\u0628-\u062F\u0630-\u0648\u064A]\\s+ا[\u064B-\u0652\u0670]*ل[\u064B-\u0652\u0670]*ل[\u064B-\u0652\u0670]*ه"
     )
 
     fun isMostlyDiacritized(text: String): Boolean {
@@ -222,6 +411,36 @@ object ArabicSpeechTextHelper {
         if (letters < 10) return false
         val marks = tashkeelCountRegex.findAll(text).count()
         return marks.toFloat() / letters.toFloat() >= 0.42f
+    }
+
+    /**
+     * Returns true when text should still pass through Gemini diacritization—including mixed texts
+     * that combine voweled Quran quotes with unvoweled Tafsir/Scholar commentary around Lafdh al-Jalalah.
+     */
+    fun needsSpeechDiacritization(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        if (!isMostlyDiacritized(clean)) return true
+
+        val matches = allahFocusRegex.findAll(clean).toList()
+        if (matches.isEmpty()) return false
+
+        for (match in matches) {
+            val start = (match.range.first - 44).coerceAtLeast(0)
+            val end = (match.range.last + 20).coerceAtMost(clean.length)
+            val window = clean.substring(start, end)
+            val windowLetters = arabicLetterRegex.findAll(window).count()
+            if (windowLetters >= 8) {
+                val windowMarks = tashkeelCountRegex.findAll(window).count()
+                if (windowMarks.toFloat() / windowLetters.toFloat() < 0.34f) {
+                    return true
+                }
+            }
+            if (unvoweledWordBeforeAllahRegex.containsMatchIn(window)) {
+                return true
+            }
+        }
+        return false
     }
 
     fun prepareForSpeech(rawText: String): String {
@@ -241,19 +460,22 @@ object ArabicSpeechTextHelper {
 
         // 3. Convert Uthmani Quranic script symbols to standard readable Arabic orthography
         s = normalizeUthmaniForSpeech(s)
+        s = normalizeArabicDiacriticsOrder(s)
 
         // 4. Clean prefixes attached to parentheses such as فـ(الله) -> فالله, و(الرحمن) -> والرحمن
         s = s.replace(Regex("([فوبكل])ـ?\\(([^)]+)\\)"), "$1$2")
+        s = s.replace(Regex("\\(\\s*([^)]+)\\s*\\)"), "، $1، ")
         s = s.replace("(", " ").replace(")", " ")
         s = s.replace("[", " ").replace("]", " ")
         s = s.replace("«", " ").replace("»", " ")
         s = s.replace("\"", " ")
         s = s.replace("ـ", "") // tatweel
 
-        // 5. Apply unambiguous lexical tashkeel fixes to any remaining unvowelled words
+        // 5. Apply unambiguous lexical & Lafdh al-Jalalah tashkeel fixes
         for ((pattern, replacement) in commonLexicalFixes) {
             s = pattern.replace(s, replacement)
         }
+        s = ensureLafdhAlJalalahDiacritics(s)
 
         // 6. Clean punctuation for natural breathing pauses
         s = s.replace("؛", "، ")
@@ -264,7 +486,96 @@ object ArabicSpeechTextHelper {
             .replace("…", ". ")
             .replace("...", ". ")
 
-        s = multiSpaceRegex.replace(s, " ").trim()
+        s = multiSpaceRegex.replace(s, " ")
+            .replace(Regex("\\s+([،.])"), "$1")
+            .replace(Regex("،\\s*،+"), "،")
+            .trim(' ', '،')
+        return s
+    }
+
+    /**
+     * Prepares text specifically for neural Arabic TTS (ar-SA-HamedNeural) ensuring every
+     * Lafdh al-Jalalah carries canonical shadda+fatha (اللَّه) and clean preceding vowel context
+     * for proper Tafkheem, while Kasra-preceded phrases (بِاللَّهِ, لِلَّهِ, بِسْمِ اللَّهِ) remain Tarqeeq.
+     */
+    fun prepareForNeuralSpeech(rawOrPreparedText: String): String {
+        val base = prepareForSpeech(rawOrPreparedText)
+        if (base.isEmpty()) return ""
+        var out = normalizeArabicDiacriticsOrder(ensureLafdhAlJalalahDiacritics(base))
+        // Insert a brief comma pause when a tanween word precedes اللَّه / اللَّهُمَّ to prevent kasra liaison
+        out = out.replace(
+            Regex("([\u064B\u064C\u064D]ا?)\\s+(ا[\u064B-\u0652]*ل[\u064B-\u0652]*ل[\u064B-\u0652]*ه)"),
+            "$1، $2"
+        )
+        out = multiSpaceRegex.replace(out, " ")
+            .replace(Regex("\\s+([،.])"), "$1")
+            .trim()
+        return out
+    }
+
+    private fun normalizeArabicDiacriticsOrder(input: String): String {
+        var s = input
+        // Fix classical pre-Alif placement such as لاَ -> لَا, إِلاَّ -> إِلَّا
+        s = s.replace("\u0644\u0627\u0651\u064E", "\u0644\u0651\u064E\u0627")
+        s = s.replace("\u0644\u0627\u064E\u0651", "\u0644\u0651\u064E\u0627")
+        s = s.replace("\u0644\u0627\u064E", "\u0644\u064E\u0627")
+        // Normalize redundant fatha+alif+tanween (e.g. رَبَّاً -> رَبًّا)
+        s = s.replace("\u064E\u0627\u064B", "\u064B\u0627")
+        s = s.replace("\u0627\u064B", "\u064B\u0627")
+        // Canonicalize vowel+shadda to shadda+vowel
+        s = s.replace(Regex("([\u064B-\u0650\u0652])\u0651"), "\u0651$1")
+        // Ensure common declaration لا إله إلا carries crisp vowels
+        s = s.replace(Regex("${WB_START}لا إله إلا${WB_END}"), "لَا إِلَهَ إِلَّا")
+        s = s.replace(Regex("${WB_START}لا إِلَهَ إِلا${WB_END}"), "لَا إِلَهَ إِلَّا")
+        s = s.replace(Regex("${WB_START}لَا إِلَهَ إِلا${WB_END}"), "لَا إِلَهَ إِلَّا")
+        return s
+    }
+
+    private val accusativeParticlesBeforeAllah = setOf("إِنَّ", "أَنَّ", "لَعَلَّ", "كَأَنَّ", "لَكِنَّ")
+    private val genitiveParticlesAndNounsBeforeAllah = setOf(
+        "فِي", "فِيْ", "عَلَى", "إِلَى", "عَنْ", "عَنِ", "مِنْ", "مِنَ",
+        "عِنْدَ", "مَعَ", "دُونَ", "غَيْرِ", "سِوَى", "بِسْمِ", "رَبِّ",
+        "رَسُولُ", "رَسُولِ", "رَسُولَ", "كِتَابُ", "كِتَابِ", "دِينُ", "دِينِ",
+        "أَمْرُ", "أَمْرِ", "حُكْمُ", "حُكْمِ", "عِبَادُ", "عِبَادِ", "عِبَادَ",
+        "طَاعَةُ", "طَاعَةِ", "خَشْيَةُ", "خَشْيَةِ", "مَرْضَاةُ", "مَرْضَاةِ",
+        "رَحْمَةُ", "رَحْمَةِ", "نِعْمَةُ", "نِعْمَةِ", "فَضْلُ", "فَضْلِ",
+        "قُدْرَةُ", "قُدْرَةِ", "حِكْمَةُ", "حِكْمَةِ", "ذِكْرُ", "ذِكْرِ",
+        "آيَاتُ", "آيَاتِ", "كَلِمَاتُ", "كَلِمَاتِ", "حُدُودُ", "حُدُودِ",
+        "سَبِيلِ", "وَجْهِ", "عَذَابُ", "عَذَابِ", "غَضَبُ", "غَضَبِ",
+        "نُورُ", "نُورِ", "شَرْعُ", "شَرْعِ", "قَضَاءُ", "قَضَاءِ", "قَدَرُ", "قَدَرِ"
+    )
+
+    private fun ensureLafdhAlJalalahDiacritics(input: String): String {
+        var s = input
+        s = anyAllahummaRegex.replace(s, "اللَّهُمَّ")
+        s = anyBiAllahRegex.replace(s, "بِاللَّهِ")
+        s = anyLiAllahRegex.replace(s, "لِلَّهِ")
+        s = anyTaAllahRegex.replace(s, "تَاللَّهِ")
+        s = anyWaAllahRegex.replace(s) { m ->
+            val tail = m.groupValues[1].ifEmpty { "\u064F" }
+            "وَاللَّه$tail"
+        }
+        s = anyFaAllahRegex.replace(s) { m ->
+            val tail = m.groupValues[1].ifEmpty { "\u064F" }
+            "فَاللَّه$tail"
+        }
+        s = anyAllahStandaloneRegex.replace(s) { m ->
+            val existingTail = m.groupValues[1]
+            val tail = if (existingTail.isNotEmpty()) {
+                existingTail
+            } else {
+                val preceding = s.substring(0, m.range.first).trimEnd()
+                val prevToken = preceding.substringAfterLast(' ')
+                    .trim('،', '.', ':', '؛', '«', '»', '"', '(', ')')
+                val lastChar = preceding.lastOrNull()
+                when {
+                    prevToken in accusativeParticlesBeforeAllah -> "\u064E"
+                    lastChar == '\u0650' || prevToken in genitiveParticlesAndNounsBeforeAllah -> "\u0650"
+                    else -> "\u064F"
+                }
+            }
+            "اللَّه$tail"
+        }
         return s
     }
 

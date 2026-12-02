@@ -47,6 +47,29 @@ class NeuralArabicTtsClient(context: Context) {
     @Volatile
     private var clockSkewSeconds: Long = 0L
 
+    fun getCachedDiacritizedText(rawCleanedText: String): String? {
+        val clean = rawCleanedText.trim()
+        if (clean.isEmpty()) return null
+        val file = File(ttsCacheDir, "diac_v2_${cacheKey(clean, "diac", "v2")}.txt")
+        if (!file.exists() || file.length() == 0L) return null
+        return try {
+            file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveDiacritizedText(rawCleanedText: String, diacritizedText: String) {
+        val clean = rawCleanedText.trim()
+        val enhanced = diacritizedText.trim()
+        if (clean.isEmpty() || enhanced.isEmpty()) return
+        try {
+            val file = File(ttsCacheDir, "diac_v2_${cacheKey(clean, "diac", "v2")}.txt")
+            file.writeText(enhanced, Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
+    }
+
     fun getCachedAudioFile(
         text: String,
         voice: String = DEFAULT_ARABIC_MALE_VOICE,
@@ -61,7 +84,7 @@ class NeuralArabicTtsClient(context: Context) {
         voice: String = DEFAULT_ARABIC_MALE_VOICE,
         rate: String = DEFAULT_SPEECH_RATE,
         languageTag: String = "ar-SA",
-        timeoutMs: Long = 12_000L
+        timeoutMs: Long = 15_000L
     ): File? = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) return@withContext null
@@ -213,7 +236,7 @@ class NeuralArabicTtsClient(context: Context) {
 
     private fun cacheKey(text: String, voice: String, rate: String): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val bytes = md.digest("$voice|$rate|$text".toByteArray(Charsets.UTF_8))
+        val bytes = md.digest("v2|$voice|$rate|$text".toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }.take(32)
     }
 

@@ -22,6 +22,8 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -54,6 +56,7 @@ private const val SCHOLAR_SYSTEM_PROMPT =
     "أنت (المُفسّر الذكي)، عالم ومُرشد إسلامي رصين وموثوق متخصص في علوم القرآن الكريم والتفسير والتدبر. " +
         "أجب بلغة عربية فصيحة واضحة وميسرة مع الاستشهاد الدقيق بالآيات القرآنية وأقوال المفسرين المعتبرين " +
         "مثل التفسير الميسر والوسيط للشيخ محمد سيد طنطاوي وابن كثير والطبري. " +
+        "احرص عند كتابة لفظ الجلالة (اللَّهُ، اللَّهَ، اللَّهِ) وما يسبقه من أفعال وحروف على ضبطها ضبطاً نحوياً سليماً ما أمكن. " +
         "إذا سُئلت بالإنجليزية فأجب بإنجليزية واضحة رصينة مع ذكر النص القرآني العربي."
 
 sealed interface ApiKeyValidationResult {
@@ -100,48 +103,129 @@ class ScholarAiRepository {
 
     suspend fun diacritizeForSpeech(cleanedArabic: String, customApiKey: String = ""): String? {
         val clean = cleanedArabic.trim()
-        if (clean.isEmpty() || ArabicSpeechTextHelper.isMostlyDiacritized(clean)) return clean
+        if (clean.isEmpty()) return clean
+        if (!ArabicSpeechTextHelper.needsSpeechDiacritization(clean)) return clean
         diacritizedSpeechCache[clean]?.let { return it }
 
-        val prompt = "اضبط النص العربي التالي بالشكل الكامل الدقيق (الحركات والتنوين والشدة والإعراب النحوي الصحيح) " +
-            "لتلاوته صوتياً بلغة عربية فصيحة سليمة. أعد النص المشكول فقط دون أي شرح أو إضافة أو علامات تنصيص:\n$clean"
-
         val key = customApiKey.trim()
+        if (key.isEmpty()) {
+            val tokenResult = try {
+                withTimeoutOrNull(2_500L) {
+                    awaitTask(FirebaseAppCheck.getInstance().getAppCheckToken(false))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (tokenResult == null || tokenResult.token.isBlank()) {
+                return null
+            }
+        }
+
+        // Split long Tafsir / Scholar responses into bounded chunks so Gemini Flash Lite completes reliably
+        val chunks = splitIntoSpeechChunks(clean, maxChunkChars = 650)
+        val processedChunks = coroutineScope {
+            chunks.map { chunk ->
+                async {
+                    if (!ArabicSpeechTextHelper.needsSpeechDiacritization(chunk)) {
+                        chunk
+                    } else {
+                        diacritizedSpeechCache[chunk]
+                            ?: diacritizeSingleChunk(chunk, key)?.also {
+                                diacritizedSpeechCache[chunk] = it
+                            }
+                    }
+                }
+            }.awaitAll()
+        }
+
+        if (processedChunks.all { it == null }) {
+            return null
+        }
+
+        val combined = chunks.indices.joinToString("\n") { idx ->
+            processedChunks[idx] ?: chunks[idx]
+        }.trim()
+
+        if (combined.isNotBlank() && combined.length in (clean.length / 2)..(clean.length * 3)) {
+            diacritizedSpeechCache[clean] = combined
+            return combined
+        }
+        return null
+    }
+
+    private suspend fun diacritizeSingleChunk(chunk: String, customApiKey: String): String? {
+        val prompt = "اضبط النص العربي التالي بالشكل الكامل الدقيق (الحركات والتنوين والشدة والإعراب النحوي الصحيح) " +
+            "لتلاوته صوتياً بلغة عربية فصيحة سليمة. التزم بضبط لفظ الجلالة (اللَّهُ، اللَّهَ، اللَّهِ، اللَّهُمَّ) " +
+            "بالشدة والفتحة على اللام، مع ضبط آخر كل كلمة تسبقه بالفتحة أو الضمة أو الكسرة ضبطاً نحوياً دقيقاً " +
+            "لتصحيح التفخيم والترقيق عند النطق. حافظ على الآيات القرآنية كما هي وأعد النص المشكول فقط دون شرح:\n$chunk"
+
         val resultText = try {
-            if (key.isNotEmpty()) {
-                withTimeoutOrNull(3_000L) {
+            if (customApiKey.isNotEmpty()) {
+                withTimeoutOrNull(6_500L) {
                     generateGeminiRestUnaryWithInstruction(
-                        apiKey = key,
+                        apiKey = customApiKey,
                         modelId = "gemini-3.5-flash-lite",
                         prompt = prompt
                     )
                 }
             } else {
-                val tokenResult = withTimeoutOrNull(1_200L) {
-                    awaitTask(FirebaseAppCheck.getInstance().getAppCheckToken(false))
-                }
-                if (tokenResult == null || tokenResult.token.isBlank()) {
-                    null
-                } else {
-                    withTimeoutOrNull(2_800L) {
-                        diacritizeModel.generateContent(prompt).text
-                    }
+                withTimeoutOrNull(6_500L) {
+                    diacritizeModel.generateContent(prompt).text
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Optional speech diacritization skipped: ${e.message}")
+            Log.w(TAG, "Optional speech diacritization chunk skipped: ${e.message}")
             null
         }?.trim()
 
-        if (!resultText.isNullOrBlank() &&
-            resultText.length in (clean.length / 2)..(clean.length * 3)
+        return if (!resultText.isNullOrBlank() &&
+            resultText.length in (chunk.length / 2)..(chunk.length * 3)
         ) {
-            diacritizedSpeechCache[clean] = resultText
-            return resultText
+            resultText
+        } else {
+            null
         }
-        return null
+    }
+
+    private fun splitIntoSpeechChunks(text: String, maxChunkChars: Int): List<String> {
+        if (text.length <= maxChunkChars) return listOf(text)
+        val paragraphs = text.split(Regex("\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+
+        fun flush() {
+            if (current.isNotEmpty()) {
+                result.add(current.toString().trim())
+                current.setLength(0)
+            }
+        }
+
+        for (para in paragraphs) {
+            if (para.length > maxChunkChars) {
+                flush()
+                val sentences = para.split(Regex("(?<=[.؟!،])\\s+"))
+                for (sent in sentences) {
+                    if (current.length + sent.length + 1 > maxChunkChars && current.isNotEmpty()) {
+                        flush()
+                    }
+                    if (current.isNotEmpty()) current.append(' ')
+                    current.append(sent)
+                }
+                flush()
+            } else {
+                if (current.length + para.length + 1 > maxChunkChars && current.isNotEmpty()) {
+                    flush()
+                }
+                if (current.isNotEmpty()) current.append('\n')
+                current.append(para)
+            }
+        }
+        flush()
+        return result.ifEmpty { listOf(text) }
     }
 
     private val englishTafsirCache = ConcurrentHashMap<String, String>()

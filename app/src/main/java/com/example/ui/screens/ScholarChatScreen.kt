@@ -94,6 +94,8 @@ fun ScholarChatScreen(
     val uiState by viewModel.scholarUiState.collectAsStateWithLifecycle()
     val ayahContext by viewModel.scholarAyahContext.collectAsStateWithLifecycle()
     val apiKeySaveState by viewModel.apiKeySaveState.collectAsStateWithLifecycle()
+    val isAudioPlaying by viewModel.audioHelper.isPlaying.collectAsStateWithLifecycle()
+    val activeSpeechId by viewModel.audioHelper.activeSpeechId.collectAsStateWithLifecycle()
 
     val isArabic = prefs.language == AppLanguage.AR
     val hasCustomKey = prefs.customGeminiApiKey.isNotBlank()
@@ -337,13 +339,16 @@ fun ScholarChatScreen(
                                     style = MaterialTheme.typography.bodyLarge
                                 )
                                 if (!msg.isUser) {
+                                    val msgSpeechId = "scholar_${msg.id}"
+                                    val isSpeakingThis = isAudioPlaying && activeSpeechId == msgSpeechId
                                     Row(
-                                        modifier = Modifier.padding(top = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        modifier = Modifier.padding(top = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         IconButton(
                                             onClick = { clipboard.setText(AnnotatedString(msg.text)) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 Icons.Rounded.ContentCopy,
@@ -351,15 +356,60 @@ fun ScholarChatScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { viewModel.audioHelper.speakNatural(msg.text, preferArabic = isArabic) },
-                                            modifier = Modifier.size(32.dp)
+                                        Surface(
+                                            onClick = {
+                                                if (isSpeakingThis) {
+                                                    viewModel.audioHelper.stopAll()
+                                                } else {
+                                                    viewModel.audioHelper.speakNatural(
+                                                        text = msg.text,
+                                                        preferArabic = isArabic,
+                                                        speechId = msgSpeechId
+                                                    )
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = if (isSpeakingThis) {
+                                                MaterialTheme.colorScheme.errorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                            },
+                                            modifier = Modifier.testTag("scholar_speech_toggle_${msg.id}")
                                         ) {
-                                            Icon(
-                                                Icons.Rounded.VolumeUp,
-                                                contentDescription = "Listen",
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSpeakingThis) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                                    contentDescription = if (isSpeakingThis) {
+                                                        if (isArabic) "إيقاف القراءة" else "Stop reading"
+                                                    } else {
+                                                        if (isArabic) "قراءة التفسير" else "Listen"
+                                                    },
+                                                    tint = if (isSpeakingThis) {
+                                                        MaterialTheme.colorScheme.onErrorContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    },
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = if (isSpeakingThis) {
+                                                        if (isArabic) "إيقاف" else "Stop"
+                                                    } else {
+                                                        if (isArabic) "استماع" else "Listen"
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isSpeakingThis) {
+                                                        MaterialTheme.colorScheme.onErrorContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }

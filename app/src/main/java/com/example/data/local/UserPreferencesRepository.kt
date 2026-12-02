@@ -56,7 +56,8 @@ data class UserPrefsState(
     val eveningAdhkarMinute: Int = 0,
     val eveningAdhkarSpoken: Boolean = true,
     val salawatReminderEnabled: Boolean = false,
-    val salawatIntervalHours: Int = 1
+    val salawatIntervalHours: Int = 1,
+    val prayerSilentModeEnabled: Boolean = false
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -99,6 +100,7 @@ class UserPreferencesRepository(private val context: Context) {
         val EVENING_ADHIKAR_SPOKEN = booleanPreferencesKey("evening_adhkar_spoken")
         val SALAWAT_ENABLED = booleanPreferencesKey("salawat_reminder_enabled")
         val SALAWAT_INTERVAL_HOURS = intPreferencesKey("salawat_interval_hours")
+        val PRAYER_SILENT_ENABLED = booleanPreferencesKey("prayer_silent_mode_enabled")
     }
 
     val prefsFlow: Flow<UserPrefsState> = context.dataStore.data.map { prefs ->
@@ -161,7 +163,8 @@ class UserPreferencesRepository(private val context: Context) {
             eveningAdhkarMinute = prefs[Keys.EVENING_ADHIKAR_MINUTE] ?: 0,
             eveningAdhkarSpoken = prefs[Keys.EVENING_ADHIKAR_SPOKEN] ?: true,
             salawatReminderEnabled = prefs[Keys.SALAWAT_ENABLED] ?: false,
-            salawatIntervalHours = (prefs[Keys.SALAWAT_INTERVAL_HOURS] ?: 1).coerceIn(1, 10)
+            salawatIntervalHours = (prefs[Keys.SALAWAT_INTERVAL_HOURS] ?: 1).coerceIn(1, 10),
+            prayerSilentModeEnabled = prefs[Keys.PRAYER_SILENT_ENABLED] ?: false
         )
     }
 
@@ -290,5 +293,9 @@ class UserPreferencesRepository(private val context: Context) {
             it[Keys.SALAWAT_ENABLED] = enabled
             it[Keys.SALAWAT_INTERVAL_HOURS] = intervalHours.coerceIn(1, 10)
         }
+    }
+
+    suspend fun setPrayerSilentModeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PRAYER_SILENT_ENABLED] = enabled }
     }
 }

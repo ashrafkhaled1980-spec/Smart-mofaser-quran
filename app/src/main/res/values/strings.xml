@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">مؤذن ومصحف المفسر الذكي</string>
+    <string name="widget_prayer_times_desc">مواقيت الصلاة الخمس والعد التنازلي المباشر للصلاة القادمة</string>
+    <string name="widget_compact_prayer_desc">ودجت مصغّر للصلاة القادمة والوقت المتبقي</string>
+    <string name="widget_mushaf_adhkar_desc">متابعة آخر موضع في المصحف الشريف مع ذكر يومي وروابط سريعة</string>
 </resources>

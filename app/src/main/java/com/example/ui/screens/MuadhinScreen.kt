@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -96,6 +100,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.notifications.PrayerAlarmScheduler
+import com.example.notifications.PrayerSilentScheduler
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.UserPrefsState
 import com.example.data.model.AdhanFormat
@@ -162,6 +167,12 @@ fun MuadhinScreen(
     var batteryOptIgnored by remember {
         mutableStateOf(PrayerAlarmScheduler.isIgnoringBatteryOptimizations(context))
     }
+    var dndPolicyGranted by remember {
+        mutableStateOf(PrayerSilentScheduler.hasNotificationPolicyAccess(context))
+    }
+    var isSilencedByApp by remember {
+        mutableStateOf(PrayerSilentScheduler.isCurrentlySilencedByApp(context))
+    }
     var promptedNotifOnLaunch by rememberSaveable { mutableStateOf(false) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -223,7 +234,9 @@ fun MuadhinScreen(
                 notificationsPermGranted = checkPostNotificationsGranted()
                 exactAlarmPermGranted = PrayerAlarmScheduler.canScheduleExactPrayerAlarms(context)
                 batteryOptIgnored = PrayerAlarmScheduler.isIgnoringBatteryOptimizations(context)
+                dndPolicyGranted = PrayerSilentScheduler.hasNotificationPolicyAccess(context)
                 viewModel.rescheduleAlarms()
+                isSilencedByApp = PrayerSilentScheduler.isCurrentlySilencedByApp(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -379,6 +392,22 @@ fun MuadhinScreen(
                         viewModel.setSalawatSettings(prefs.salawatReminderEnabled, hours)
                     },
                     onTestSalawat = { viewModel.testSalawatAlert() },
+                    dndPolicyGranted = dndPolicyGranted,
+                    isSilencedByApp = isSilencedByApp,
+                    onTogglePrayerSilent = { enabled ->
+                        viewModel.setPrayerSilentModeEnabled(enabled)
+                        if (enabled && !PrayerSilentScheduler.hasNotificationPolicyAccess(context)) {
+                            PrayerSilentScheduler.openNotificationPolicySettings(context)
+                        }
+                        isSilencedByApp = PrayerSilentScheduler.isCurrentlySilencedByApp(context)
+                    },
+                    onGrantDndPermission = {
+                        PrayerSilentScheduler.openNotificationPolicySettings(context)
+                    },
+                    onRestoreSilentNow = {
+                        viewModel.restorePhoneFromPrayerSilent()
+                        isSilencedByApp = PrayerSilentScheduler.isCurrentlySilencedByApp(context)
+                    },
                     onSelectCity = { viewModel.selectCity(it) },
                     onSelectMethod = { viewModel.setCalculationMethod(it) },
                     onSelectMadhab = { viewModel.setAsrMadhab(it) }
@@ -860,6 +889,11 @@ private fun PrayerHeroCard(
     onToggleSalawat: (Boolean) -> Unit,
     onSelectSalawatInterval: (Int) -> Unit,
     onTestSalawat: () -> Unit,
+    dndPolicyGranted: Boolean,
+    isSilencedByApp: Boolean,
+    onTogglePrayerSilent: (Boolean) -> Unit,
+    onGrantDndPermission: () -> Unit,
+    onRestoreSilentNow: () -> Unit,
     onSelectCity: (CityInfo) -> Unit,
     onSelectMethod: (CalculationMethod) -> Unit,
     onSelectMadhab: (AsrMadhab) -> Unit
@@ -1142,6 +1176,124 @@ private fun PrayerHeroCard(
                         }
                     }
 
+                    // Sub-card 2a: Auto-Silent Mode During Prayer (15 min after Adhan for 20 min)
+                    SettingsSubCard(title = strings.prayerSilentTitle) {
+                        Text(
+                            text = strings.prayerSilentDescription,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VolumeOff,
+                                    contentDescription = null,
+                                    tint = if (prefs.prayerSilentModeEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = strings.prayerSilentEnableLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Switch(
+                                checked = prefs.prayerSilentModeEnabled,
+                                onCheckedChange = onTogglePrayerSilent,
+                                modifier = Modifier.testTag("prayer_silent_toggle_switch")
+                            )
+                        }
+                        if (prefs.prayerSilentModeEnabled) {
+                            if (!dndPolicyGranted) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = strings.prayerSilentPermissionNeeded,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Button(
+                                            onClick = onGrantDndPermission,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("grant_dnd_permission_button")
+                                        ) {
+                                            Text(strings.prayerSilentGrantPermission)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = strings.prayerSilentReady,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                                if (isSilencedByApp) {
+                                    OutlinedButton(
+                                        onClick = onRestoreSilentNow,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("restore_prayer_silent_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VolumeUp,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            if (isArabic) "إنهاء الوضع الصامت الآن" else "Restore Sound Now"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Sub-card 2b: Salawat Audio Reminder (1..10 hours)
                     SettingsSubCard(title = strings.salawatReminderTitle) {
                         Text(
@@ -1272,6 +1424,79 @@ private fun PrayerHeroCard(
                                     onClick = { onSelectMadhab(madhab) },
                                     label = { Text(if (isArabic) madhab.nameAr else madhab.nameEn) }
                                 )
+                            }
+                        }
+                    }
+
+                    // Sub-card 4: Home Screen Widgets
+                    SettingsSubCard(title = strings.widgetsTitle) {
+                        val widgetContext = LocalContext.current
+                        val pinWidget: (Class<*>) -> Unit = { providerClass ->
+                            val appWidgetManager = AppWidgetManager.getInstance(widgetContext)
+                            val provider = ComponentName(widgetContext, providerClass)
+                            val requested = if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                appWidgetManager.isRequestPinAppWidgetSupported
+                            ) {
+                                appWidgetManager.requestPinAppWidget(provider, null, null)
+                            } else {
+                                false
+                            }
+                            if (!requested) {
+                                Toast.makeText(
+                                    widgetContext,
+                                    strings.widgetPinUnsupported,
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                        Text(
+                            text = strings.widgetsDescription,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { pinWidget(com.example.widgets.PrayerTimesWidgetProvider::class.java) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("pin_widget_prayer_times")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.widgetPinPrayerFull)
+                            }
+                            OutlinedButton(
+                                onClick = { pinWidget(com.example.widgets.NextPrayerCompactWidgetProvider::class.java) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("pin_widget_compact_prayer")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.widgetPinPrayerCompact)
+                            }
+                            OutlinedButton(
+                                onClick = { pinWidget(com.example.widgets.MushafAdhkarWidgetProvider::class.java) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("pin_widget_mushaf_adhkar")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.widgetPinMushafAdhkar)
                             }
                         }
                     }

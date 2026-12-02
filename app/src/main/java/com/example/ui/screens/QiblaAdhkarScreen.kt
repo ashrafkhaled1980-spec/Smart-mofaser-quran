@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Mosque
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
@@ -312,6 +313,8 @@ private fun HisnMuslimTab(
     var selectedCategory by rememberSaveable { mutableStateOf(DhikrCategory.MORNING) }
     var showAdhkarRemindersDialog by rememberSaveable { mutableStateOf(false) }
     val counts by viewModel.dhikrCounts.collectAsStateWithLifecycle()
+    val isAudioPlaying by viewModel.audioHelper.isPlaying.collectAsStateWithLifecycle()
+    val activeSpeechId by viewModel.audioHelper.activeSpeechId.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
 
     val items = remember(selectedCategory) {
@@ -470,30 +473,32 @@ private fun HisnMuslimTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
+                        val isThisDhikrPlaying = isAudioPlaying && activeSpeechId == "dhikr_${dhikr.id}"
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    if (viewModel.audioHelper.isPlaying.value) {
+                                    if (isThisDhikrPlaying) {
                                         viewModel.audioHelper.stopAll()
                                     } else {
                                         viewModel.playDhikr(dhikr)
                                     }
                                 }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("dhikr_listen_${dhikr.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = strings.listenLabel,
+                                text = if (isThisDhikrPlaying) strings.stopAudioTafsir else strings.listenLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (isThisDhikrPlaying) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                             Icon(
-                                Icons.Rounded.VolumeUp,
-                                contentDescription = strings.listenLabel,
-                                tint = MaterialTheme.colorScheme.primary,
+                                imageVector = if (isThisDhikrPlaying) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isThisDhikrPlaying) strings.stopAudioTafsir else strings.listenLabel,
+                                tint = if (isThisDhikrPlaying) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
