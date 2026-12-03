@@ -16,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,7 +126,7 @@ import com.example.ui.theme.AmiriFontFamily
 import com.example.util.PrayerTimeCalculator
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MuadhinScreen(
     viewModel: MainViewModel,
@@ -456,9 +458,9 @@ fun MuadhinScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
                                 onClick = {
@@ -466,16 +468,29 @@ fun MuadhinScreen(
                                     viewModel.openPageInMushaf(prefs.lastReadPage)
                                 },
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.testTag("continue_reading_button")
+                                modifier = Modifier
+                                    .heightIn(min = 42.dp)
+                                    .testTag("continue_reading_button")
                             ) {
-                                Text(strings.openInMushaf, color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = strings.openInMushaf,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                             OutlinedButton(
                                 onClick = { viewModel.selectTab(AppTab.QIBLA_ADHKAR) },
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.heightIn(min = 42.dp)
                             ) {
-                                Text(strings.adhkarAndQibla)
+                                Text(
+                                    text = strings.adhkarAndQibla,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -684,11 +699,13 @@ private fun LocationAndDateBar(
                 onClick = onNearestMosqueClick,
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("nearest_mosque_button")
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .testTag("nearest_mosque_button")
             ) {
                 Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                 Spacer(Modifier.width(6.dp))
-                Text(strings.nearestMosque, color = Color.White, fontWeight = FontWeight.Bold)
+                Text(strings.nearestMosque, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
 
             OutlinedButton(
@@ -696,7 +713,9 @@ private fun LocationAndDateBar(
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.testTag("gps_locate_button")
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .testTag("gps_locate_button")
             ) {
                 if (gpsLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
@@ -704,7 +723,7 @@ private fun LocationAndDateBar(
                     Icon(Icons.Rounded.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(strings.autoLocateGps)
+                Text(strings.autoLocateGps, maxLines = 1, softWrap = false)
             }
 
             OutlinedButton(
@@ -712,7 +731,9 @@ private fun LocationAndDateBar(
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.testTag("theme_toggle_button")
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .testTag("theme_toggle_button")
             ) {
                 Icon(
                     imageVector = if (prefs.isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
@@ -721,7 +742,7 @@ private fun LocationAndDateBar(
                     tint = MaterialTheme.colorScheme.secondary
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(if (prefs.isDarkTheme) strings.dayModeLabel else strings.nightModeLabel)
+                Text(if (prefs.isDarkTheme) strings.dayModeLabel else strings.nightModeLabel, maxLines = 1, softWrap = false)
             }
         }
 
@@ -915,39 +936,53 @@ private fun PrayerHeroCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Top Countdown Header Row (matching screenshot 1)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Top Countdown Header Row (responsive: keeps countdown on a single unbroken line on all phones)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val isCompactWidth = maxWidth < 360.dp
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "${strings.remainingForPrayerPrefix} $nextPrayerLabel:",
+                            style = if (isCompactWidth) {
+                                MaterialTheme.typography.titleSmall
+                            } else {
+                                MaterialTheme.typography.titleMedium
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
-                        text = "${strings.remainingForPrayerPrefix} $nextPrayerLabel:",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = countdownText,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = if (isCompactWidth) 20.sp else 23.sp,
+                            fontFeatureSettings = "tnum",
+                            letterSpacing = 0.4.sp
+                        ),
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
-                Text(
-                    text = countdownText,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontSize = 24.sp,
-                        fontFeatureSettings = "tnum",
-                        letterSpacing = 1.sp
-                    ),
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
@@ -981,14 +1016,20 @@ private fun PrayerHeroCard(
 
             // Collapsible Settings Bar with Gear icon (collapsed by default)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleSettings)
+                    .padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
@@ -1000,7 +1041,7 @@ private fun PrayerHeroCard(
                         text = strings.settingsSummaryTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1013,9 +1054,9 @@ private fun PrayerHeroCard(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
@@ -1025,8 +1066,10 @@ private fun PrayerHeroCard(
                         )
                         Text(
                             text = if (settingsExpanded) strings.collapseSettings else strings.editSettings,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Icon(
                             imageVector = if (settingsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -1505,11 +1548,11 @@ private fun PrayerHeroCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
-            // Astronomical Footer (matching screenshot 1)
-            Row(
+            // Astronomical Footer (FlowRow keeps each metric intact and prevents vertical letter crushing on phones)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1525,7 +1568,9 @@ private fun PrayerHeroCard(
                         text = "${strings.qiblaDirection}: ${prayerResult.qiblaDegrees.roundToInt()}°",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Text(
@@ -1537,7 +1582,9 @@ private fun PrayerHeroCard(
                         )
                     }",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = "${strings.lastThirdLabel}: ${
@@ -1548,7 +1595,9 @@ private fun PrayerHeroCard(
                         )
                     }",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -1587,22 +1636,27 @@ private fun PrayerSlotTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+                .padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = if (isArabic) entry.type.nameAr else entry.type.nameEn,
                 style = MaterialTheme.typography.titleSmall,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 color = if (isNext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
                 text = PrayerTimeCalculator.formatTime(entry.hour, entry.minute, language),
                 style = MaterialTheme.typography.titleLarge,
-                fontSize = 18.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
                 color = if (isNext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
             )
 

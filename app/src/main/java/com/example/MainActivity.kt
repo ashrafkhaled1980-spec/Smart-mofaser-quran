@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -243,70 +245,97 @@ private fun MainAppShell(
             if (!isFullMushafMode) {
                 Surface(color = MaterialTheme.colorScheme.surface) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Top Brand Header Row (matching screenshots)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = strings.appTitle,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
+                        // Top Brand Header Row (responsive for phones and tablets)
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val isCompactPhone = maxWidth < 430.dp
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = if (isCompactPhone) 12.dp else 16.dp,
+                                        vertical = if (isCompactPhone) 8.dp else 10.dp
+                                    ),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedButton(
-                                    onClick = { viewModel.toggleLanguage() },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .testTag("language_toggle_button")
-                                ) {
-                                    Text(
-                                        text = if (isArabic) "EN" else "عربي",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        Icons.Rounded.Translate,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        viewModel.setMushafStudyMode(false)
-                                        viewModel.openPageInMushaf(lastReadPage)
+                                Text(
+                                    text = strings.appTitle,
+                                    style = if (isCompactPhone) {
+                                        MaterialTheme.typography.titleMedium
+                                    } else {
+                                        MaterialTheme.typography.titleLarge
                                     },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    modifier = Modifier
-                                        .height(38.dp)
-                                        .testTag("header_continue_reading_button")
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(if (isCompactPhone) 6.dp else 8.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 6.dp else 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = strings.continueReading,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1
-                                    )
+                                    OutlinedButton(
+                                        onClick = { viewModel.toggleLanguage() },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(
+                                            horizontal = if (isCompactPhone) 8.dp else 10.dp,
+                                            vertical = 6.dp
+                                        ),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("language_toggle_button")
+                                    ) {
+                                        Text(
+                                            text = if (isArabic) "EN" else "عربي",
+                                            style = if (isCompactPhone) {
+                                                MaterialTheme.typography.labelMedium
+                                            } else {
+                                                MaterialTheme.typography.labelLarge
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.Rounded.Translate,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(if (isCompactPhone) 15.dp else 16.dp)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            viewModel.setMushafStudyMode(false)
+                                            viewModel.openPageInMushaf(lastReadPage)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(
+                                            horizontal = if (isCompactPhone) 10.dp else 12.dp,
+                                            vertical = 6.dp
+                                        ),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("header_continue_reading_button")
+                                    ) {
+                                        Text(
+                                            text = strings.continueReading,
+                                            style = if (isCompactPhone) {
+                                                MaterialTheme.typography.labelMedium
+                                            } else {
+                                                MaterialTheme.typography.labelLarge
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
