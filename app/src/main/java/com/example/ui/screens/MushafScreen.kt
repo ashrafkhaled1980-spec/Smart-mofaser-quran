@@ -843,6 +843,7 @@ fun MushafScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1472,12 +1473,8 @@ private fun MushafOrnateBookPage(
 
         val availWidthDp = (fullWidthDp - innerPadHorizontalDp * 2).coerceAtLeast(120.dp)
         val availHeightDp = (fullHeightDp - innerPadTopDp - innerPadBottomDp).coerceAtLeast(120.dp)
-        // On portrait phones & portrait tablets, use full inner width; on wide landscape screens, keep a book-like page aspect ratio
-        val innerWidthDp = if (fullWidthDp > fullHeightDp * 0.95f) {
-            minOf(availWidthDp, (availHeightDp * 0.85f).coerceAtLeast(420.dp))
-        } else {
-            availWidthDp
-        }
+        // Fill full available screen width in both portrait and landscape on both mobile and tablet
+        val innerWidthDp = availWidthDp
         val innerHeightDp = availHeightDp
 
         val scaleRatio = minOf(
@@ -1555,7 +1552,12 @@ private fun MushafOrnateBookPage(
         val innerWidthIntPx = with(density) { innerWidthDp.roundToPx().coerceAtLeast(100) }
         val innerHeightIntPx = with(density) { innerHeightDp.roundToPx().coerceAtLeast(100) }
         val pageFontFamily = if (isArabic) UthmanicHafsFontFamily else FontFamily.Serif
-        val pageFontWeight = if (isArabic) FontWeight.Bold else FontWeight.Normal
+        val isMobilePhone = fullWidthDp < 600.dp
+        val pageFontWeight = if (isArabic) {
+            if (isMobilePhone) FontWeight.Bold else FontWeight.Normal
+        } else {
+            FontWeight.Normal
+        }
         val pageInkColor = if (isArabic) Color(0xFF0C0C0A) else MushafInkDark
         // Gentle horizontal condensation on compact portrait phones lets calligraphy grow larger & fuller within 15 lines
         val pageGeometricTransform = remember(isArabic, innerWidthDp) {
