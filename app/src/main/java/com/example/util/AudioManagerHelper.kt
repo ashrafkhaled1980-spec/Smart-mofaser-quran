@@ -610,19 +610,11 @@ class AudioManagerHelper(context: Context) {
             format = format,
             isAlarm = isAlarm,
             ttsFallback = {
-                speakArabic(
-                    text = ttsFallbackText,
-                    pitch = voice.pitch,
-                    rate = voice.rate,
-                    isAlarm = isAlarm,
-                    playbackKind = AudioPlaybackKind.ADHAN,
-                    onFallbackIfUnavailable = {
-                        if (isAlarm) {
-                            playSystemAlarmToneFallback()
-                        } else {
-                            markPlaybackStopped()
-                        }
-                    }
+                // NEVER use robotic TTS for Adhan; use bundled human audio fallback
+                playRawAudioResource(
+                    resId = R.raw.salawat_human,
+                    contentType = AudioAttributes.CONTENT_TYPE_SPEECH,
+                    playbackKind = AudioPlaybackKind.ADHAN
                 )
             }
         )
