@@ -724,9 +724,9 @@ private fun QiblaCompassTab(
             fun extractHeadingFromRotationMatrix(rMat: FloatArray): Double {
                 val orientation = FloatArray(3)
                 SensorManager.getOrientation(rMat, orientation)
-                // Automatic tilt compensation when device is held upright (>45 deg pitch)
                 val pitchDeg = abs(Math.toDegrees(orientation[1].toDouble()))
-                return if (pitchDeg > 45.0) {
+                val rollDeg = abs(Math.toDegrees(orientation[2].toDouble()))
+                return if (pitchDeg > 45.0 || rollDeg > 45.0) {
                     val remapped = FloatArray(9)
                     SensorManager.remapCoordinateSystem(
                         rMat,
@@ -751,14 +751,14 @@ private fun QiblaCompassTab(
                             pushHeading(extractHeadingFromRotationMatrix(rMat))
                         }
                         Sensor.TYPE_ACCELEROMETER -> {
-                            val alpha = 0.25f
+                            val alpha = 0.2f
                             for (i in 0..2) {
                                 gravity[i] = if (!hasGravity) event.values[i] else gravity[i] * (1f - alpha) + event.values[i] * alpha
                             }
                             hasGravity = true
                         }
                         Sensor.TYPE_MAGNETIC_FIELD -> {
-                            val alpha = 0.25f
+                            val alpha = 0.2f
                             for (i in 0..2) {
                                 geomagnetic[i] = if (!hasMag) event.values[i] else geomagnetic[i] * (1f - alpha) + event.values[i] * alpha
                             }
@@ -777,14 +777,10 @@ private fun QiblaCompassTab(
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
             }
 
-            when {
-                rotSensor != null -> sensorManager.registerListener(listener, rotSensor, SensorManager.SENSOR_DELAY_GAME)
-                geoRotSensor != null -> sensorManager.registerListener(listener, geoRotSensor, SensorManager.SENSOR_DELAY_GAME)
-                else -> {
-                    sensorManager.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_UI)
-                    sensorManager.registerListener(listener, magSensor, SensorManager.SENSOR_DELAY_UI)
-                }
-            }
+            rotSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+            geoRotSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+            accelSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+            magSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
             onDispose { sensorManager.unregisterListener(listener) }
         }
     }
