@@ -11,8 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
@@ -114,9 +113,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -259,8 +256,8 @@ fun MushafScreen(
     var activeTafsir by rememberSaveable { mutableStateOf(TafsirType.MUYASSAR) }
     var tafsirFontSize by rememberSaveable { mutableFloatStateOf(17f) }
 
-    // Double-tap zoom state for Mushaf book pages
-    var isPageZoomed by remember { mutableStateOf(false) }
+    // Double-tap zoom state for Mushaf book pages (persists while turning pages)
+    var isPageZoomed by rememberSaveable { mutableStateOf(false) }
 
     var showMenuSheet by rememberSaveable { mutableStateOf(false) }
     var showBookmarksSheet by rememberSaveable { mutableStateOf(false) }
@@ -317,14 +314,12 @@ fun MushafScreen(
         if (pagerState.currentPage != target) {
             pagerState.animateScrollToPage(target)
         }
-        isPageZoomed = false
     }
 
     LaunchedEffect(pagerState.settledPage) {
         val newPage = pagerState.settledPage + 1
         if (newPage != currentPage) {
             selectedAyah = null
-            isPageZoomed = false
             viewModel.openPageInMushaf(newPage)
         }
     }
@@ -353,7 +348,7 @@ fun MushafScreen(
                         selectedReciter = selectedReciter,
                         isAudioPlaying = isRecitationActive,
                         isBookmarked = isBookmarked,
-                        isZoomed = if (pageNum == currentPage) isPageZoomed else false,
+                        isZoomed = isPageZoomed,
                         isArabic = isArabic,
                         strings = strings,
                         onToggleZoom = { isPageZoomed = !isPageZoomed },
@@ -1451,8 +1446,6 @@ private fun MushafOrnateBookPage(
     val surahMeta = QuranMetadata.surahForPage(pageNumber)
     val juzMeta = QuranMetadata.juzForPage(pageNumber)
 
-    var contentHeightPx by remember(pageNumber, ayahs) { mutableIntStateOf(0) }
-
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -1467,9 +1460,11 @@ private fun MushafOrnateBookPage(
         val fullWidthDp = maxWidth
         val fullHeightDp = maxHeight
         val isCompactPhone = fullWidthDp < 480.dp
-        val innerPadHorizontalDp = if (isZoomed) 6.dp else if (isCompactPhone) 7.dp else 12.dp
-        val innerPadTopDp = if (isZoomed) 6.dp else 44.dp
-        val innerPadBottomDp = if (isZoomed) 6.dp else 36.dp
+        val isMobilePhone = minOf(fullWidthDp, fullHeightDp) < 600.dp
+        val isLandscape = fullWidthDp > fullHeightDp
+        val innerPadHorizontalDp = if (isZoomed) 2.dp else if (isCompactPhone) 4.dp else 12.dp
+        val innerPadTopDp = if (isZoomed) 6.dp else if (isCompactPhone) 42.dp else 44.dp
+        val innerPadBottomDp = if (isZoomed) 6.dp else if (isCompactPhone) 34.dp else 36.dp
 
         val availWidthDp = (fullWidthDp - innerPadHorizontalDp * 2).coerceAtLeast(120.dp)
         val availHeightDp = (fullHeightDp - innerPadTopDp - innerPadBottomDp).coerceAtLeast(120.dp)
@@ -1483,34 +1478,13 @@ private fun MushafOrnateBookPage(
         ).coerceIn(1.0f, 2.2f)
         val sectionSpacingDp = (5f * scaleRatio).coerceIn(5f, 11.dp.value).dp
 
-        val fullWidthPx = with(density) { fullWidthDp.toPx() }
-        val fullHeightPx = with(density) { fullHeightDp.toPx() }
-        val innerWidthPx = with(density) { innerWidthDp.toPx() }
-        val innerHeightPx = with(density) { innerHeightDp.toPx() }
-        val outerZoomMarginPx = with(density) { 8.dp.toPx() }
-
-        val targetScale = if (isZoomed) {
-            val scaleW = ((fullWidthPx - outerZoomMarginPx) / innerWidthPx).coerceAtLeast(1.0f)
-            val measuredH = if (contentHeightPx > 0) contentHeightPx.toFloat() else innerHeightPx
-            val scaleH = ((fullHeightPx - outerZoomMarginPx) / measuredH).coerceAtLeast(1.0f)
-            minOf(scaleW, scaleH).coerceIn(1.0f, 1.5f)
-        } else {
-            1.0f
-        }
-
-        val animatedScale by animateFloatAsState(
-            targetValue = targetScale,
-            animationSpec = spring(stiffness = 380f),
-            label = "mushafUniformZoom"
-        )
-
         // 1. Clean Classic Madani Mushaf Double-Hairline Border + Crimson Ribbon Marker
         if (!isZoomed) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val frameColor = Color(0xFF9E6E46).copy(alpha = 0.65f)
                 val goldAccent = Color(0xFFC49A45).copy(alpha = 0.55f)
-                val outerInset = 3.dp.toPx()
-                val innerInset = 6.5.dp.toPx()
+                val outerInset = if (isCompactPhone) 1.5.dp.toPx() else 3.dp.toPx()
+                val innerInset = if (isCompactPhone) 3.5.dp.toPx() else 6.5.dp.toPx()
 
                 drawRect(color = MushafPaperCream, topLeft = Offset.Zero, size = size)
                 drawRect(
@@ -1546,22 +1520,25 @@ private fun MushafOrnateBookPage(
             }
         }
 
-        // 2. Fixed-Layout Inner Mushaf Page Box (15-Line Madani Layout, Large & Bold Uthmani Script)
+        // 2. Fixed-Layout Inner Mushaf Page Box (15-Line Madani Layout, Large & Bold Uthmani Script on Mobile)
         val fontScale = density.fontScale.coerceIn(0.75f, 1.5f)
         val grouped = remember(ayahs) { ayahs.groupBy { it.surahNumber } }
         val innerWidthIntPx = with(density) { innerWidthDp.roundToPx().coerceAtLeast(100) }
         val innerHeightIntPx = with(density) { innerHeightDp.roundToPx().coerceAtLeast(100) }
         val pageFontFamily = if (isArabic) UthmanicHafsFontFamily else FontFamily.Serif
-        val isMobilePhone = fullWidthDp < 600.dp
         val pageFontWeight = if (isArabic) {
-            if (isMobilePhone) FontWeight.Bold else FontWeight.Normal
+            if (isMobilePhone) FontWeight.ExtraBold else FontWeight.Normal
         } else {
             FontWeight.Normal
         }
-        val pageInkColor = if (isArabic) Color(0xFF0C0C0A) else MushafInkDark
-        // Gentle horizontal condensation on compact portrait phones lets calligraphy grow larger & fuller within 15 lines
+        val pageInkColor = if (isArabic) {
+            if (isMobilePhone) Color.Black else Color(0xFF0C0C0A)
+        } else {
+            MushafInkDark
+        }
+        // Gentle horizontal condensation on compact portrait phones lets 15-line calligraphy grow larger in both normal and zoomed modes
         val pageGeometricTransform = remember(isArabic, innerWidthDp) {
-            if (isArabic && innerWidthDp < 460.dp) TextGeometricTransform(scaleX = 0.89f) else null
+            if (isArabic && innerWidthDp < 460.dp) TextGeometricTransform(scaleX = 0.81f) else null
         }
 
         val surahMeasureBlocks = remember(grouped, isArabic) {
@@ -1600,8 +1577,8 @@ private fun MushafOrnateBookPage(
             val textWidthPx: Int
         )
 
-        // Exact 15-line Madani Mushaf solver for Arabic pages; balanced fit for short Pages 1-2 & English
-        val solvedLayout = remember(surahMeasureBlocks, pageNumber, isArabic, innerWidthIntPx, innerHeightIntPx, scaleRatio, fontScale, pageGeometricTransform) {
+        // Exact 15-line Madani Mushaf solver for Arabic pages (both normal and zoomed modes)
+        val solvedLayout = remember(surahMeasureBlocks, pageNumber, isArabic, isLandscape, innerWidthIntPx, innerHeightIntPx, scaleRatio, fontScale, pageGeometricTransform) {
             if (ayahs.isEmpty()) {
                 return@remember SolvedMushafLayout(20f, 32f, innerWidthIntPx)
             }
@@ -1658,7 +1635,7 @@ private fun MushafOrnateBookPage(
                     }
                 }
                 val targetBodyLines = (15 - bannerLineSlots).coerceAtLeast(4)
-                val minLineRatio = 1.28f
+                val minLineRatio = if (isLandscape) 1.20f else 1.26f
                 val lowSp = 13.5f
                 val highSp = (42.0f / fontScale).coerceIn(26.0f, 46.0f)
 
@@ -1799,10 +1776,6 @@ private fun MushafOrnateBookPage(
                 modifier = Modifier
                     .requiredWidth(resolvedBoxWidthDp)
                     .heightIn(max = innerHeightDp)
-                    .graphicsLayer {
-                        scaleX = animatedScale
-                        scaleY = animatedScale
-                    }
                     .pointerInput(Unit) {
                         detectTapGestures(onDoubleTap = { onToggleZoom() })
                     },
@@ -1861,7 +1834,6 @@ private fun MushafOrnateBookPage(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .onSizeChanged { contentHeightPx = it.height }
                                 .pointerInput(Unit) {
                                     detectTapGestures(onDoubleTap = { onToggleZoom() })
                                 },
@@ -1889,12 +1861,12 @@ private fun MushafOrnateBookPage(
                                                 textAlign = TextAlign.Center
                                             )
                                             if (sNum != 1 && sNum != 9) {
-                                                Text(
-                                                    text = if (isArabic) {
-                                                        ArabicNormalizer.formatForUthmanicHafsFont("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ")
-                                                    } else {
-                                                        "In the name of Allah, the Entirely Merciful, the Especially Merciful"
-                                                    },
+                                                val bismillahText = if (isArabic) {
+                                                    ArabicNormalizer.formatForUthmanicHafsFont("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ")
+                                                } else {
+                                                    "In the name of Allah, the Entirely Merciful, the Especially Merciful"
+                                                }
+                                                val bismillahStyle = TextStyle(
                                                     fontFamily = pageFontFamily,
                                                     fontWeight = pageFontWeight,
                                                     fontStyle = if (isArabic) FontStyle.Normal else FontStyle.Italic,
@@ -1902,6 +1874,22 @@ private fun MushafOrnateBookPage(
                                                     color = pageInkColor,
                                                     textAlign = TextAlign.Center
                                                 )
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isArabic && isMobilePhone) {
+                                                        Text(
+                                                            text = bismillahText,
+                                                            style = bismillahStyle.copy(color = Color.Black.copy(alpha = 0.65f)),
+                                                            modifier = Modifier.offset(x = 0.55.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = bismillahText,
+                                                        style = bismillahStyle
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1919,8 +1907,8 @@ private fun MushafOrnateBookPage(
                                             val isRecitingNow = currentlyPlayingAyah?.first == ayah.surahNumber &&
                                                 currentlyPlayingAyah.second == ayah.ayahNumber
                                             val highlightBg = when {
-                                                isRecitingNow -> Color(0xFFD1FAE5)
-                                                isSelected -> MushafHighlightWarm
+                                                isRecitingNow -> Color(0xFFD1FAE5).copy(alpha = 0.72f)
+                                                isSelected -> MushafHighlightWarm.copy(alpha = 0.72f)
                                                 else -> Color.Transparent
                                             }
                                             val verseBody = if (isArabic) {
@@ -1972,42 +1960,54 @@ private fun MushafOrnateBookPage(
                                 }
 
                                 var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-
-                                Text(
-                                    text = annotatedPage,
-                                    style = TextStyle(
-                                        fontFamily = pageFontFamily,
-                                        fontWeight = pageFontWeight,
-                                        fontSize = pageFontSp.sp,
-                                        lineHeight = lineHeightSp.sp,
-                                        textAlign = if (isArabic) TextAlign.Justify else TextAlign.Start,
-                                        textGeometricTransform = pageGeometricTransform,
-                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                        lineHeightStyle = LineHeightStyle(
-                                            alignment = LineHeightStyle.Alignment.Center,
-                                            trim = LineHeightStyle.Trim.None
-                                        )
-                                    ),
-                                    onTextLayout = { textLayoutResult = it },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .pointerInput(annotatedPage, ayahMap) {
-                                            detectTapGestures(
-                                                onDoubleTap = { onToggleZoom() },
-                                                onTap = { tapOffset ->
-                                                    val layout = textLayoutResult ?: return@detectTapGestures
-                                                    val charIdx = layout.getOffsetForPosition(tapOffset)
-                                                    val ann = annotatedPage
-                                                        .getStringAnnotations("AYAH", charIdx, charIdx)
-                                                        .firstOrNull()
-                                                    if (ann != null) {
-                                                        ayahMap[ann.item]?.let { onAyahTap(it) }
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        .testTag("mushaf_page_text_$pageNumber")
+                                val pageTextStyle = TextStyle(
+                                    fontFamily = pageFontFamily,
+                                    fontWeight = pageFontWeight,
+                                    fontSize = pageFontSp.sp,
+                                    lineHeight = lineHeightSp.sp,
+                                    textAlign = if (isArabic) TextAlign.Justify else TextAlign.Start,
+                                    textGeometricTransform = pageGeometricTransform,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Center,
+                                        trim = LineHeightStyle.Trim.None
+                                    )
                                 )
+
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    if (isArabic && isMobilePhone) {
+                                        Text(
+                                            text = annotatedPage.text,
+                                            style = pageTextStyle.copy(color = Color.Black.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .offset(x = 0.55.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = annotatedPage,
+                                        style = pageTextStyle,
+                                        onTextLayout = { textLayoutResult = it },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .pointerInput(annotatedPage, ayahMap) {
+                                                detectTapGestures(
+                                                    onDoubleTap = { onToggleZoom() },
+                                                    onTap = { tapOffset ->
+                                                        val layout = textLayoutResult ?: return@detectTapGestures
+                                                        val charIdx = layout.getOffsetForPosition(tapOffset)
+                                                        val ann = annotatedPage
+                                                            .getStringAnnotations("AYAH", charIdx, charIdx)
+                                                            .firstOrNull()
+                                                        if (ann != null) {
+                                                            ayahMap[ann.item]?.let { onAyahTap(it) }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .testTag("mushaf_page_text_$pageNumber")
+                                    )
+                                }
                             }
                         }
                     }
