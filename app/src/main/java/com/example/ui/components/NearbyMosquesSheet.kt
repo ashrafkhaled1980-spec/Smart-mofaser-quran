@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,7 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -93,7 +92,6 @@ fun NearbyMosquesSheet(
     val listState = rememberLazyListState()
 
     var selectedRadius by rememberSaveable { mutableIntStateOf(2000) }
-    var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedMosqueId by rememberSaveable { mutableStateOf<String?>(null) }
     var showRadiusMenu by remember { mutableStateOf(false) }
 
@@ -123,16 +121,6 @@ fun NearbyMosquesSheet(
     }
 
     val allMosques = (state as? NearbyMosquesUiState.Success)?.mosques.orEmpty()
-    val filteredMosques = remember(allMosques, filterQuery) {
-        val q = filterQuery.trim().lowercase()
-        if (q.isBlank()) allMosques else {
-            allMosques.filter { m ->
-                m.nameAr.lowercase().contains(q) ||
-                    m.nameEn.lowercase().contains(q) ||
-                    (m.address?.lowercase()?.contains(q) == true)
-            }
-        }
-    }
 
     val activeLat = when (state) {
         is NearbyMosquesUiState.Success -> state.userLat
@@ -144,11 +132,6 @@ fun NearbyMosquesSheet(
         is NearbyMosquesUiState.Error -> state.userLon
         else -> pinnedLon
     }
-    val locationLabel = when (state) {
-        is NearbyMosquesUiState.Success -> state.locationLabel
-        is NearbyMosquesUiState.Error -> state.locationLabel
-        else -> ""
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -157,74 +140,71 @@ fun NearbyMosquesSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 20.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
-                    .fillMaxHeight(0.94f)
+                    .fillMaxHeight(0.96f)
             ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val mapHeight = if (maxHeight >= 760.dp) 310.dp else 230.dp
+                    val mapHeight = when {
+                        maxHeight >= 760.dp -> 280.dp
+                        maxHeight >= 600.dp -> 175.dp
+                        maxHeight >= 460.dp -> 135.dp
+                        else -> 105.dp
+                    }
 
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // 1. Header: Title, City/Map Tap Hint, Auto-GPS & Close
+                        // 1. Compact Header: Title, Auto-GPS & Close (no city name)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Surface(
                                     color = EmeraldPrimary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.size(40.dp)
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier.size(30.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             Icons.Rounded.LocationOn,
                                             contentDescription = null,
                                             tint = EmeraldPrimary,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (isArabic) "المساجد القريبة" else "Nearby Mosques",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    val sub = buildString {
-                                        if (locationLabel.isNotBlank()) {
-                                            append(locationLabel)
-                                            append(" • ")
-                                        }
-                                        append(
-                                            if (isArabic) "انقر على الخريطة لتعديل موقعك"
-                                            else "Tap map to adjust your location"
-                                        )
-                                    }
                                     Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = if (isArabic) "انقر على الخريطة لتعديل موقعك" else "Tap map to adjust location",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -239,43 +219,46 @@ fun NearbyMosquesSheet(
                                         hasCustomPin = false
                                         onRefreshGps(selectedRadius)
                                     },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(9.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier
-                                        .height(36.dp)
+                                        .heightIn(min = 32.dp)
                                         .testTag("refresh_mosques_gps_button")
                                 ) {
                                     Icon(
                                         Icons.Rounded.GpsFixed,
                                         contentDescription = null,
                                         tint = EmeraldPrimary,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(Modifier.width(5.dp))
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = if (isArabic) "تحديد موقعي" else "Auto GPS",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = EmeraldPrimary,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 IconButton(
                                     onClick = onDismiss,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(
                                         Icons.Rounded.Close,
-                                        contentDescription = if (isArabic) "إغلاق" else "Close"
+                                        contentDescription = if (isArabic) "إغلاق" else "Close",
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
                         }
 
-                        // 2. Controls Row: Refresh Search + Radius Dropdown + Text Filter
+                        // 2. Controls Row: Refresh Search + Radius Dropdown
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Button(
                                 onClick = {
@@ -287,21 +270,23 @@ fun NearbyMosquesSheet(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier.height(44.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 38.dp)
                             ) {
                                 Icon(
                                     Icons.Rounded.Refresh,
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = if (isArabic) "تحديث البحث" else "Search",
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.labelLarge
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
 
@@ -309,13 +294,15 @@ fun NearbyMosquesSheet(
                                 OutlinedButton(
                                     onClick = { showRadiusMenu = true },
                                     shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    modifier = Modifier.height(44.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 38.dp)
                                 ) {
                                     Text(
                                         text = if (isArabic) "نطاق ${selectedRadius / 1000} كم ▾" else "${selectedRadius / 1000} km ▾",
                                         style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 DropdownMenu(
@@ -340,35 +327,6 @@ fun NearbyMosquesSheet(
                                     }
                                 }
                             }
-
-                            OutlinedTextField(
-                                value = filterQuery,
-                                onValueChange = { filterQuery = it },
-                                singleLine = true,
-                                placeholder = {
-                                    Text(
-                                        text = if (isArabic) "تصفية باسم المسجد أو الحي..." else "Filter by mosque or street...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                                },
-                                trailingIcon = {
-                                    if (filterQuery.isNotEmpty()) {
-                                        IconButton(onClick = { filterQuery = "" }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                textStyle = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier
-                                    .weight(1f, fill = true)
-                                    .widthIn(min = 180.dp)
-                            )
                         }
 
                         // 3. Interactive OpenStreetMap View + OSM Attribution Bar
@@ -380,13 +338,13 @@ fun NearbyMosquesSheet(
                             OsmInteractiveMap(
                                 originLat = activeLat,
                                 originLon = activeLon,
-                                mosques = filteredMosques,
+                                mosques = allMosques,
                                 selectedMosqueId = selectedMosqueId,
                                 radiusMeters = selectedRadius,
                                 isArabic = isArabic,
                                 onMosqueSelected = { mosque ->
                                     selectedMosqueId = mosque.id
-                                    val idx = filteredMosques.indexOfFirst { it.id == mosque.id }
+                                    val idx = allMosques.indexOfFirst { it.id == mosque.id }
                                     if (idx >= 0) {
                                         scope.launch { listState.animateScrollToItem(idx) }
                                     }
@@ -433,7 +391,7 @@ fun NearbyMosquesSheet(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { NearbyMosquesRepository.openAreaInOsm(context, activeLat, activeLon) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -441,20 +399,24 @@ fun NearbyMosquesSheet(
                                     Icons.Rounded.OpenInNew,
                                     contentDescription = null,
                                     tint = EmeraldPrimary,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Text(
                                     text = if (isArabic) "عرض المنطقة في OSM" else "View area in OSM",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = EmeraldPrimary,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
+
+                            Spacer(Modifier.width(6.dp))
 
                             val statusChip = when (state) {
                                 is NearbyMosquesUiState.Success -> {
                                     val acc = state.accuracyMeters?.let { " ±${it}م" } ?: ""
-                                    val countTxt = if (isArabic) "${filteredMosques.size} مسجد" else "${filteredMosques.size} mosques"
+                                    val countTxt = if (isArabic) "${allMosques.size} مسجد" else "${allMosques.size} mosques"
                                     val gpsTxt = when {
                                         state.isCustomPin -> if (isArabic) "نقطة محددة" else "Custom pin"
                                         state.usedLiveGps -> if (isArabic) "GPS$acc" else "GPS$acc"
@@ -468,7 +430,9 @@ fun NearbyMosquesSheet(
                                 text = statusChip,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -507,13 +471,13 @@ fun NearbyMosquesSheet(
                                 }
 
                                 is NearbyMosquesUiState.Success -> {
-                                    if (filteredMosques.isEmpty()) {
+                                    if (allMosques.isEmpty()) {
                                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             Text(
                                                 text = if (isArabic) {
-                                                    "لا توجد مساجد مطابقة في نطاق ${selectedRadius / 1000} كم. جرّب توسيع النطاق أو مسح التصفية."
+                                                    "لا توجد مساجد في نطاق ${selectedRadius / 1000} كم. جرّب توسيع النطاق."
                                                 } else {
-                                                    "No matching mosques within ${selectedRadius / 1000} km. Try widening radius or clearing filter."
+                                                    "No mosques within ${selectedRadius / 1000} km. Try widening radius."
                                                 },
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -525,7 +489,7 @@ fun NearbyMosquesSheet(
                                             modifier = Modifier.fillMaxSize(),
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            itemsIndexed(filteredMosques, key = { _, m -> m.id }) { index, mosque ->
+                                            itemsIndexed(allMosques, key = { _, m -> m.id }) { index, mosque ->
                                                 MosqueResultRow(
                                                     indexNumber = index + 1,
                                                     mosque = mosque,
@@ -549,16 +513,19 @@ fun NearbyMosquesSheet(
                         // Secondary external Google Maps link
                         TextButton(
                             onClick = { NearbyMosquesRepository.openAllMosquesInMaps(context, activeLat, activeLon, isArabic) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(36.dp)
+                                .heightIn(min = 34.dp)
                                 .testTag("open_all_mosques_maps_button")
                         ) {
                             Icon(Icons.Rounded.Map, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (isArabic) "فتح المنطقة في خرائط جوجل" else "Open area in Google Maps",
-                                style = MaterialTheme.typography.labelLarge
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -671,8 +638,8 @@ private fun MosqueResultRow(
                 onClick = onDirectionsClick,
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier.height(40.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 38.dp)
             ) {
                 Icon(
                     Icons.Rounded.NearMe,
@@ -685,7 +652,9 @@ private fun MosqueResultRow(
                     text = if (isArabic) "الاتجاهات" else "Go",
                     color = Color.White,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
