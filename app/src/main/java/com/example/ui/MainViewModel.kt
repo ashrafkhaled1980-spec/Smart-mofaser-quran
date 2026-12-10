@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -223,20 +224,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun preloadPagesAround(centerPage: Int) {
         val safe = centerPage.coerceIn(1, 604)
         viewModelScope.launch(Dispatchers.IO) {
-            val targets = ((safe - 4)..(safe + 4)).filter { it in 1..604 }
+            val orderedOffsets = listOf(0, 1, -1, 2, -2, 3, -3, 4, -4)
+            val targets = orderedOffsets.map { safe + it }.filter { it in 1..604 }
             val current = _pagesCache.value
             val toFetch = targets.filter { !current.containsKey(it) }
             if (toFetch.isEmpty()) return@launch
 
-            val loaded = mutableMapOf<Int, List<AyahEntity>>()
+            val immediateBatch = mutableMapOf<Int, List<AyahEntity>>()
+            val outerBatch = mutableMapOf<Int, List<AyahEntity>>()
             for (p in toFetch) {
                 val list = ayahDao.getAyahsByPage(p).firstOrNull() ?: emptyList()
                 if (list.isNotEmpty()) {
-                    loaded[p] = list
+                    if (kotlin.math.abs(p - safe) <= 1) {
+                        immediateBatch[p] = list
+                    } else {
+                        outerBatch[p] = list
+                    }
                 }
             }
-            if (loaded.isNotEmpty()) {
-                _pagesCache.value = _pagesCache.value + loaded
+            if (immediateBatch.isNotEmpty()) {
+                _pagesCache.update { cache -> cache + immediateBatch }
+            }
+            if (outerBatch.isNotEmpty()) {
+                _pagesCache.update { cache -> cache + outerBatch }
             }
         }
     }
@@ -388,8 +398,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             currentPageAyahs.collect { list ->
                 if (list.isNotEmpty()) {
-                    val page = _currentMushafPage.value
-                    _pagesCache.value = _pagesCache.value + (page to list)
+                    val page = list.first().pageNumber
+                    _pagesCache.update { cache ->
+                        if (cache[page] == list) cache else cache + (page to list)
+                    }
                 }
             }
         }
@@ -938,7 +950,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val safePage = page.coerceIn(1, 604)
         _currentMushafPage.value = safePage
         _activeTab.value = AppTab.MUSHAF
-        preloadPagesAround(safePage)
         viewModelScope.launch {
             syncRepo.fetchPageIfMissing(safePage)
             if (prefs.value.language == AppLanguage.EN) {

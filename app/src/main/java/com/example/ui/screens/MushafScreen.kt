@@ -102,9 +102,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,6 +122,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -162,10 +163,16 @@ import com.example.ui.theme.MushafInkDark
 import com.example.ui.theme.MushafPaperCream
 import com.example.ui.theme.UthmanicHafsFontFamily
 import com.example.util.ArabicNormalizer
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+
+private data class SolvedMushafLayout(
+    val fontSizeSp: Float,
+    val lineHeightSp: Float,
+    val textWidthPx: Int
+)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -299,7 +306,18 @@ fun MushafScreen(
         initialPage = (currentPage - 1).coerceIn(0, 603),
         pageCount = { 604 }
     )
-    val coroutineScope = rememberCoroutineScope()
+    val sharedTextMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val solvedLayoutCache = remember {
+        object : LinkedHashMap<String, SolvedMushafLayout>(64, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, SolvedMushafLayout>?
+            ): Boolean = size > 64
+        }
+    }
+    val bookmarkedPages = remember(bookmarks) {
+        bookmarks.mapTo(HashSet()) { it.pageNumber }
+    }
+    var lastSyncedPagerPage by remember { mutableIntStateOf(currentPage) }
 
     BackHandler(enabled = selectedAyah != null || isStudyMode) {
         if (selectedAyah != null) {
@@ -309,18 +327,39 @@ fun MushafScreen(
         }
     }
 
-    LaunchedEffect(currentPage) {
-        val target = (currentPage - 1).coerceIn(0, 603)
-        if (pagerState.currentPage != target) {
-            pagerState.animateScrollToPage(target)
-        }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.targetPage }
+            .distinctUntilChanged()
+            .collect { targetIdx ->
+                viewModel.preloadPagesAround(targetIdx + 1)
+            }
     }
 
-    LaunchedEffect(pagerState.settledPage) {
-        val newPage = pagerState.settledPage + 1
-        if (newPage != currentPage) {
-            selectedAyah = null
-            viewModel.openPageInMushaf(newPage)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settledIdx ->
+                val newPage = settledIdx + 1
+                lastSyncedPagerPage = newPage
+                if (newPage != currentPage) {
+                    selectedAyah = null
+                    viewModel.openPageInMushaf(newPage)
+                }
+            }
+    }
+
+    LaunchedEffect(currentPage) {
+        val target = (currentPage - 1).coerceIn(0, 603)
+        if (currentPage == lastSyncedPagerPage) {
+            return@LaunchedEffect
+        }
+        lastSyncedPagerPage = currentPage
+        if (pagerState.currentPage != target) {
+            if (abs(pagerState.currentPage - target) <= 2) {
+                pagerState.animateScrollToPage(target)
+            } else {
+                pagerState.scrollToPage(target)
+            }
         }
     }
 
@@ -334,23 +373,37 @@ fun MushafScreen(
             ) {
                 HorizontalPager(
                     state = pagerState,
+                    beyondViewportPageCount = 1,
+                    key = { it },
                     userScrollEnabled = true,
                     modifier = Modifier.fillMaxSize()
                 ) { pageIdx ->
                     val pageNum = pageIdx + 1
-                    val ayahsForPage = if (pageNum == currentPage) pageAyahs else (pagesCache[pageNum] ?: emptyList())
-                    val isBookmarked = bookmarks.any { it.pageNumber == pageNum }
+                    val cachedAyahs = pagesCache[pageNum]
+                    val ayahsForPage = when {
+                        pageNum == currentPage && pageAyahs.firstOrNull()?.pageNumber == pageNum -> pageAyahs
+                        !cachedAyahs.isNullOrEmpty() -> cachedAyahs
+                        pageNum == currentPage && pageAyahs.isEmpty() -> emptyList()
+                        else -> emptyList()
+                    }
+                    val isBookmarked = pageNum in bookmarkedPages
+                    val pageSelectedAyah = liveSelectedAyah?.takeIf { it.pageNumber == pageNum }
+                    val pagePlayingAyah = currentlyPlayingAyah?.takeIf { pair ->
+                        ayahsForPage.any { it.surahNumber == pair.first && it.ayahNumber == pair.second }
+                    }
                     MushafOrnateBookPage(
                         pageNumber = pageNum,
                         ayahs = ayahsForPage,
-                        selectedAyah = liveSelectedAyah,
-                        currentlyPlayingAyah = currentlyPlayingAyah,
+                        selectedAyah = pageSelectedAyah,
+                        currentlyPlayingAyah = pagePlayingAyah,
                         selectedReciter = selectedReciter,
                         isAudioPlaying = isRecitationActive,
                         isBookmarked = isBookmarked,
                         isZoomed = isPageZoomed,
                         isArabic = isArabic,
                         strings = strings,
+                        textMeasurer = sharedTextMeasurer,
+                        solvedLayoutCache = solvedLayoutCache,
                         onToggleZoom = { isPageZoomed = !isPageZoomed },
                         onAyahTap = { ayah ->
                             selectedAyah = ayah
@@ -365,7 +418,7 @@ fun MushafScreen(
                                 viewModel.stopRecitation()
                             } else {
                                 ensureNotificationControlPermission()
-                                viewModel.playAyahList(pageAyahs)
+                                viewModel.playAyahList(ayahsForPage.ifEmpty { pageAyahs })
                             }
                         },
                         onRecitersClick = { showRecitationsSheet = true },
@@ -1067,7 +1120,6 @@ fun MushafScreen(
                                         viewModel.selectStudySurah(s.number)
                                     } else {
                                         viewModel.openPageInMushaf(s.startPage)
-                                        coroutineScope.launch { pagerState.scrollToPage(s.startPage - 1) }
                                     }
                                 },
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -1137,7 +1189,6 @@ fun MushafScreen(
                                     showJuzIndex = false
                                     viewModel.setMushafStudyMode(false)
                                     viewModel.openPageInMushaf(juz.startPage)
-                                    coroutineScope.launch { pagerState.scrollToPage(juz.startPage - 1) }
                                 },
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         ) {
@@ -1431,6 +1482,8 @@ private fun MushafOrnateBookPage(
     isZoomed: Boolean,
     isArabic: Boolean,
     strings: UiStrings,
+    textMeasurer: TextMeasurer,
+    solvedLayoutCache: MutableMap<String, SolvedMushafLayout>,
     onToggleZoom: () -> Unit,
     onAyahTap: (AyahEntity) -> Unit,
     onHomeClick: () -> Unit,
@@ -1455,7 +1508,6 @@ private fun MushafOrnateBookPage(
             }
     ) {
         val density = LocalDensity.current
-        val textMeasurer = rememberTextMeasurer()
 
         val fullWidthDp = maxWidth
         val fullHeightDp = maxHeight
@@ -1571,17 +1623,15 @@ private fun MushafOrnateBookPage(
             }
         }
 
-        data class SolvedMushafLayout(
-            val fontSizeSp: Float,
-            val lineHeightSp: Float,
-            val textWidthPx: Int
-        )
+        val layoutCacheKey = "$pageNumber:$isArabic:$isLandscape:$isMobilePhone:$innerWidthIntPx:$innerHeightIntPx:${(fontScale * 100).toInt()}:${ayahs.size}"
 
-        // Exact 15-line Madani Mushaf solver for Arabic pages (both normal and zoomed modes)
-        val solvedLayout = remember(surahMeasureBlocks, pageNumber, isArabic, isLandscape, innerWidthIntPx, innerHeightIntPx, scaleRatio, fontScale, pageGeometricTransform) {
+        // Exact 15-line Madani Mushaf solver for Arabic pages (cached & optimized for smooth swiping)
+        val solvedLayout = remember(surahMeasureBlocks, layoutCacheKey) {
             if (ayahs.isEmpty()) {
                 return@remember SolvedMushafLayout(20f, 32f, innerWidthIntPx)
             }
+            solvedLayoutCache[layoutCacheKey]?.let { return@remember it }
+
             val spacingPx = with(density) { sectionSpacingDp.roundToPx() }
             val bannerOnlyPx = with(density) { (48f * scaleRatio.coerceIn(1f, 1.65f)).dp.roundToPx() }
             val bannerWithBismillahPx = with(density) { (86f * scaleRatio.coerceIn(1f, 1.65f)).dp.roundToPx() }
@@ -1626,7 +1676,7 @@ private fun MushafOrnateBookPage(
                 return totalLines to totalH
             }
 
-            if (isArabic && !isShortDecorativePage) {
+            val resolved = if (isArabic && !isShortDecorativePage) {
                 val bannerLineSlots = surahMeasureBlocks.sumOf { (hasHeader, hasBismillah, _) ->
                     when {
                         hasBismillah -> 2
@@ -1639,41 +1689,51 @@ private fun MushafOrnateBookPage(
                 val lowSp = 13.5f
                 val highSp = (42.0f / fontScale).coerceIn(26.0f, 46.0f)
 
-                var chosenSp = lowSp
+                var lo = lowSp
+                var hi = highSp
+                var bestSpForBase = lowSp
+                repeat(12) {
+                    val mid = (lo + hi) / 2f
+                    val (lines, h) = measureBlocks(mid, innerWidthIntPx, minLineRatio)
+                    if (lines <= targetBodyLines && h <= targetTextHeightPx) {
+                        bestSpForBase = mid
+                        lo = mid
+                    } else {
+                        hi = mid
+                    }
+                }
+                val (linesBase, hBase) = measureBlocks(bestSpForBase, innerWidthIntPx, minLineRatio)
+                var chosenSp = bestSpForBase
                 var chosenWidth = innerWidthIntPx
-                var chosenLines = targetBodyLines
-                var foundExact = false
+                var chosenLines = linesBase
+                var foundExact = (linesBase == targetBodyLines && hBase <= targetTextHeightPx)
 
-                // Maximize font size while preserving full margins (widthFactor 0.96..1.00) and exact 15 lines
-                for (wStep in 0..8) {
-                    val widthFactor = 1.0f - (wStep * 0.005f)
+                // Probe slightly narrower widths only when they can yield a larger font size at 15 lines
+                for (widthFactor in listOf(0.985f, 0.97f, 0.96f)) {
                     val candWidth = (innerWidthIntPx * widthFactor).toInt().coerceAtLeast(120)
+                    val probeSp = if (foundExact) (chosenSp + 0.05f).coerceAtMost(highSp) else lowSp
+                    val (probeLines, probeH) = measureBlocks(probeSp, candWidth, minLineRatio)
+                    if (probeLines > targetBodyLines || probeH > targetTextHeightPx) continue
 
-                    var lo = lowSp
-                    var hi = highSp
-                    var bestSpForW = lowSp
-                    repeat(18) {
-                        val mid = (lo + hi) / 2f
+                    var wLo = probeSp
+                    var wHi = if (foundExact) (chosenSp + 2.5f).coerceAtMost(highSp) else highSp
+                    var bestSpForW = probeSp
+                    repeat(8) {
+                        val mid = (wLo + wHi) / 2f
                         val (lines, h) = measureBlocks(mid, candWidth, minLineRatio)
                         if (lines <= targetBodyLines && h <= targetTextHeightPx) {
                             bestSpForW = mid
-                            lo = mid
+                            wLo = mid
                         } else {
-                            hi = mid
+                            wHi = mid
                         }
                     }
                     val (linesAtBest, hAtBest) = measureBlocks(bestSpForW, candWidth, minLineRatio)
-                    if (linesAtBest == targetBodyLines && hAtBest <= targetTextHeightPx) {
-                        if (!foundExact || bestSpForW > chosenSp) {
-                            chosenSp = bestSpForW
-                            chosenWidth = candWidth
-                            chosenLines = linesAtBest
-                            foundExact = true
-                        }
-                    } else if (wStep == 0 && !foundExact) {
+                    if (linesAtBest == targetBodyLines && hAtBest <= targetTextHeightPx && (!foundExact || bestSpForW > chosenSp)) {
                         chosenSp = bestSpForW
                         chosenWidth = candWidth
                         chosenLines = linesAtBest
+                        foundExact = true
                     }
                 }
 
@@ -1682,7 +1742,7 @@ private fun MushafOrnateBookPage(
                     var rLo = minLineRatio
                     var rHi = maxRatio
                     var rBest = minLineRatio
-                    repeat(10) {
+                    repeat(8) {
                         val rMid = (rLo + rHi) / 2f
                         if (measureBlocks(chosenSp, chosenWidth, rMid).second <= targetTextHeightPx) {
                             rBest = rMid
@@ -1701,7 +1761,7 @@ private fun MushafOrnateBookPage(
                         var rLo = minLineRatio
                         var rHi = finalRatio
                         var rBest = minLineRatio
-                        repeat(10) {
+                        repeat(8) {
                             val rMid = (rLo + rHi) / 2f
                             if (measureBlocks(chosenSp, chosenWidth, rMid).second <= targetTextHeightPx) {
                                 rBest = rMid
@@ -1760,6 +1820,8 @@ private fun MushafOrnateBookPage(
                 }
                 SolvedMushafLayout(resolvedFont, resolvedFont * resolvedLineRatio, innerWidthIntPx)
             }
+            solvedLayoutCache[layoutCacheKey] = resolved
+            resolved
         }
 
         val resolvedBoxWidthDp = with(density) { solvedLayout.textWidthPx.toDp() }
@@ -1775,10 +1837,7 @@ private fun MushafOrnateBookPage(
             Box(
                 modifier = Modifier
                     .requiredWidth(resolvedBoxWidthDp)
-                    .heightIn(max = innerHeightDp)
-                    .pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = { onToggleZoom() })
-                    },
+                    .heightIn(max = innerHeightDp),
                 contentAlignment = Alignment.Center
             ) {
             if (ayahs.isEmpty()) {
@@ -1832,11 +1891,7 @@ private fun MushafOrnateBookPage(
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .pointerInput(Unit) {
-                                    detectTapGestures(onDoubleTap = { onToggleZoom() })
-                                },
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(sectionSpacingDp)
                         ) {
                             grouped.forEach { (sNum, list) ->
